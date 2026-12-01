@@ -1,7 +1,7 @@
 import {
   DEFAULT_NAMING, escapeMarkup, frameLabels, namingErrors, normalizeLanguage, outputName, outputGroupNames,
   parseMarkup, resolveValue, stripLanguageSuffix, uniqueKeys, validateRows,
-  type FrameInfo, type MarkedSegment, type NameContext, type NamingOptions, type TranslationRow
+  type ExportPageMode, type ExportSectionMode, type FrameInfo, type MarkedSegment, type NameContext, type NamingOptions, type TranslationRow
 } from './core';
 import { DEFAULT_LANGUAGE_SETTINGS, readLanguageSettings, type LanguageSettings } from './language-catalog';
 import type { AgentCommandMessage } from './agent-protocol';
@@ -18,13 +18,16 @@ type GenerateRequest = {
   primary: string;
   baseNames: Record<string, string>;
   naming?: NamingOptions;
-  sectionMode?: 'none' | 'locale' | 'base';
+  sectionMode?: ExportSectionMode;
+  // Nome della section unica quando sectionMode è 'custom'.
+  sectionName?: string;
+  pageMode?: ExportPageMode;
   collisionMode: 'replace' | 'version';
   confirmedReplacementIds: string[];
 };
 type InspectRequest = {
   kind: 'inspect'; frameIds: string[]; targets: string[]; primary: string;
-  baseNames: Record<string, string>; naming?: NamingOptions;
+  baseNames: Record<string, string>; naming?: NamingOptions; pageMode?: ExportPageMode;
 };
 type SaveLanguageSettingsRequest = { kind: 'save-language-settings'; settings: LanguageSettings };
 type ReadLocalsRequest = { kind: 'read-locals'; frameIds: string[] };
@@ -38,8 +41,10 @@ type PreparedUpdate = {
 
 figma.showUI(__html__, { width: 980, height: 780, themeColors: true });
 
-const DATA = { role: 'autoFillRole', group: 'autoFillGroup', language: 'autoFillLanguage', primary: 'autoFillPrimary', source: 'autoFillSourceId', textSource: 'autoFillTextSourceId', sectionMode: 'autoFillSectionMode', baseName: 'autoFillBaseName' } as const;
+const DATA = { role: 'autoFillRole', group: 'autoFillGroup', language: 'autoFillLanguage', primary: 'autoFillPrimary', source: 'autoFillSourceId', textSource: 'autoFillTextSourceId', sectionMode: 'autoFillSectionMode', sectionName: 'autoFillSectionName', baseName: 'autoFillBaseName' } as const;
 const LANGUAGE_SETTINGS_KEY = 'autoFillLanguageSettingsV1';
+// Fill delle section create dal plugin: il classico grigio scuro #444444.
+const SECTION_FILL: SolidPaint = { type: 'SOLID', color: { r: 0x44 / 255, g: 0x44 / 255, b: 0x44 / 255 } };
 const PROFILES_KEY = 'autoFillProfilesV1';
 const BASE_PROFILES: BrandProfile[] = (typeof __BASE_PROFILES__ === 'undefined' ? [] : __BASE_PROFILES__).flatMap(item => {
   try { return [validateProfile(item)]; } catch { return []; }
@@ -233,12 +238,30 @@ function versionNumber(name: string): number {
   return match ? Number(match[1]) : 1;
 }
 
-function exportSectionMode(master: FrameNode, outputs: FrameNode[]): 'none' | 'locale' | 'base' {
+function exportSectionMode(master: FrameNode, outputs: FrameNode[]): ExportSectionMode {
   const saved = master.getPluginData(DATA.sectionMode);
-  if (saved === 'none' || saved === 'locale' || saved === 'base') return saved;
+  if (saved === 'none' || saved === 'locale' || saved === 'base' || saved === 'custom') return saved;
   if (master.parent?.type !== 'SECTION') return 'none';
   const variants = outputs.filter(node => groupId(node) === groupId(master) && node.getPluginData(DATA.language).includes('_'));
   return variants.some(node => node.parent === master.parent) ? 'base' : 'locale';
+}
+
+// Conta dove si trova ora il MASTER, non dove è nato: un MASTER spostato a mano si aggiorna nella sua pagina attuale.
+function exportPageMode(master: FrameNode): ExportPageMode {
+  return exportParentPage(master)?.name === 'EXPORT' ? 'export' : 'source';
+}
+
+// Impostazioni con cui è nato il gruppo di un MASTER: la UI le ripropone quando si riesporta.
+function exportSettings(master: FrameNode, outputs: FrameNode[]): Pick<FrameInfo, 'exportSectionMode' | 'exportSectionName' | 'exportPageMode'> {
+  const sectionMode = exportSectionMode(master, outputs);
+  const sectionName = sectionMode === 'custom' ? master.getPluginData(DATA.sectionName) : '';
+  return { exportSectionMode: sectionMode, ...(sectionName ? { exportSectionName: sectionName } : {}), exportPageMode: exportPageMode(master) };
+}
+
+// Le varianti di un gruppo stanno nella pagina del suo MASTER: copie fatte a mano altrove non contano.
+function samePage(master: FrameNode, outputs: FrameNode[]): FrameNode[] {
+  const page = exportParentPage(master);
+  return outputs.filter(node => exportParentPage(node) === page);
 }
 
 async function selectionSnapshotWithExports(frames: FrameNode[]): Promise<FrameInfo[]> {
@@ -249,17 +272,24 @@ async function selectionSnapshotWithExports(frames: FrameNode[]): Promise<FrameI
     const legacy = await legacyExportBaseName(frame);
     if (legacy) snapshot[index].baseName = legacy;
   }
-  const page = exportPage();
-  if (!page || !frames.length) return snapshot;
-  await page.loadAsync();
-  const outputs = exportFrames(page).filter(node => Boolean(managedRole(node)));
+  if (!frames.length) return snapshot;
+  // Gli export possono stare in EXPORT o nella stessa pagina dei frame selezionati.
+  const pages = new Set<PageNode>();
+  const exported = exportPage();
+  if (exported) pages.add(exported);
+  for (const frame of frames) {
+    const page = exportParentPage(frame);
+    if (page) pages.add(page);
+  }
+  for (const page of pages) await page.loadAsync();
+  const outputs = [...pages].flatMap(page => exportFrames(page)).filter(node => Boolean(managedRole(node)));
   const masters = outputs.filter(node => managedRole(node) === 'master');
   for (let index = 0; index < frames.length; index++) {
     const frame = frames[index];
     if (managedRole(frame) === 'master') {
-      snapshot[index].exportSectionMode = exportSectionMode(frame, outputs);
+      Object.assign(snapshot[index], exportSettings(frame, outputs));
       snapshot[index].existingTranslations = translationsForGroup(frame, groupId(frame),
-        outputs.filter(node => managedRole(node) === 'locale'));
+        samePage(frame, outputs).filter(node => managedRole(node) === 'locale'));
       continue;
     }
     if (managedRole(frame)) continue;
@@ -271,8 +301,8 @@ async function selectionSnapshotWithExports(frames: FrameNode[]): Promise<FrameI
     const latest = candidates.map((node, order) => ({ node, order }))
       .sort((a, b) => versionNumber(b.node.name) - versionNumber(a.node.name) || b.order - a.order)[0]?.node;
     if (latest) {
-      snapshot[index].exportSectionMode = exportSectionMode(latest, outputs);
-      snapshot[index].existingTranslations = translationsForGroup(frame, groupId(latest), outputs);
+      Object.assign(snapshot[index], exportSettings(latest, outputs));
+      snapshot[index].existingTranslations = translationsForGroup(frame, groupId(latest), samePage(latest, outputs));
     }
   }
   return snapshot;
@@ -367,7 +397,7 @@ function selectedForRequest(frameIds: string[]): FrameNode[] {
   const selectedIds = frames.map(frame => frame.id).sort().join('|');
   if (selectedIds !== [...frameIds].sort().join('|')) throw new Error('La selezione Figma è cambiata: ripeti l’anteprima prima di generare');
   if (!frames.length) throw new Error('Seleziona almeno un frame');
-  if (frames.some(frame => managedRole(frame) === 'locale')) throw new Error('Per rieditare seleziona il frame MASTER in EXPORT');
+  if (frames.some(frame => managedRole(frame) === 'locale')) throw new Error('Per rieditare seleziona il frame MASTER');
   return frames;
 }
 
@@ -395,22 +425,44 @@ function exportParentPage(node: SceneNode): PageNode | null {
   return parent?.type === 'PAGE' ? parent : null;
 }
 
-function sectionKey(language: string, mode: 'locale' | 'base'): string {
+// I frame selezionati arrivano dalla selezione della pagina corrente, quindi stanno tutti su una pagina.
+function sourcePage(frames: FrameNode[]): PageNode {
+  const pages = new Set(frames.map(frame => exportParentPage(frame)));
+  const page = [...pages][0];
+  if (pages.size !== 1 || !page) throw new Error('I frame selezionati si trovano su pagine diverse');
+  return page;
+}
+
+// Pagina che ospita (o ospiterà) gli export; null se EXPORT non esiste ancora.
+function outputPage(mode: ExportPageMode, frames: FrameNode[]): PageNode | null {
+  return mode === 'source' ? sourcePage(frames) : exportPage();
+}
+
+function isInside(node: BaseNode, container: BaseNode): boolean {
+  for (let parent = node.parent; parent; parent = parent.parent) if (parent === container) return true;
+  return false;
+}
+
+// Con la section unica tutte le lingue condividono la stessa section, affiancate in colonne come in 'base'.
+function sectionKey(language: string, mode: 'locale' | 'base' | 'custom'): string {
+  if (mode === 'custom') return '';
   return (mode === 'base' ? language.split('_')[0] : language).toLowerCase();
 }
 
 type LayerContainer = PageNode | SectionNode;
 type LayerOrderSnapshot = { container: LayerContainer; children: SceneNode[] };
 
-function orderCanvasLayers(container: LayerContainer, type: 'FRAME' | 'SECTION', snapshots: LayerOrderSnapshot[]): void {
+// include limita il riordino ai nodi del plugin: nella pagina dei frame sorgente gli altri livelli restano dove sono.
+function orderCanvasLayers(container: LayerContainer, type: 'FRAME' | 'SECTION', snapshots: LayerOrderSnapshot[], include: (node: SceneNode) => boolean = () => true): void {
   const original = [...container.children];
+  const ordered = (node: SceneNode): boolean => node.type === type && include(node);
   const backToFront = original.map((node, index) => ({ node, index }))
-    .filter(item => item.node.type === type)
+    .filter(item => ordered(item.node))
     .sort((a, b) => a.node.y - b.node.y || a.node.x - b.node.x || b.index - a.index)
     .map(item => item.node)
     .reverse();
   let next = 0;
-  const desired = original.map(node => node.type === type ? backToFront[next++] : node);
+  const desired = original.map(node => ordered(node) ? backToFront[next++] : node);
   if (desired.every((node, index) => node.id === original[index].id)) return;
   snapshots.push({ container, children: original });
   desired.forEach((node, index) => {
@@ -427,15 +479,17 @@ function nameContexts(frames: FrameNode[], baseNames: Record<string, string>): M
 
 async function replacementsFor(
   frames: FrameNode[], targets: string[], primary: string,
-  baseNames: Record<string, string>, naming: NamingOptions
+  baseNames: Record<string, string>, naming: NamingOptions, pageMode: ExportPageMode
 ): Promise<Replacement[]> {
   const contexts = nameContexts(frames, baseNames);
   const masters = frames.filter(frame => managedRole(frame) === 'master');
+  const page = outputPage(pageMode, frames);
   for (const master of masters) {
-    if (exportParentPage(master)?.name !== 'EXPORT') throw new Error(`${master.name}: MASTER non si trova in EXPORT`);
+    if (!page || exportParentPage(master) !== page) {
+      throw new Error(`${master.name}: il MASTER non si trova in EXPORT; per aggiornarlo crea gli export nella stessa pagina dei frame selezionati`);
+    }
     if (master.getPluginData(DATA.primary) !== primary) throw new Error(`${master.name}: la lingua principale del MASTER è ${master.getPluginData(DATA.primary)}`);
   }
-  const page = exportPage();
   if (!page) return [];
   await page.loadAsync();
   const candidates: Replacement[] = [];
@@ -461,19 +515,23 @@ async function replacementsFor(
   return candidates;
 }
 
-async function generate(request: GenerateRequest): Promise<{ names: string[]; warnings: string[] }> {
+async function generate(request: GenerateRequest): Promise<{ names: string[]; warnings: string[]; page: string }> {
   const frames = selectedForRequest(request.frameIds);
   const primary = normalizeLanguage(request.primary);
   const targets = [...new Set([primary, ...request.targets.map(normalizeLanguage)])];
   if (request.collisionMode !== 'replace' && request.collisionMode !== 'version') throw new Error('Scegli se sostituire l’export o creare una nuova versione');
   const sectionMode = request.sectionMode ?? 'none';
-  if (!['none', 'locale', 'base'].includes(sectionMode)) throw new Error('Modalità section non valida');
+  if (!['none', 'locale', 'base', 'custom'].includes(sectionMode)) throw new Error('Modalità section non valida');
+  const sectionName = sectionMode === 'custom' ? (request.sectionName ?? '').trim() : '';
+  if (sectionMode === 'custom' && !sectionName) throw new Error('Indica il nome della section');
+  const pageMode = request.pageMode ?? 'export';
+  if (pageMode !== 'export' && pageMode !== 'source') throw new Error('Pagina degli export non valida');
   const naming = request.naming ?? DEFAULT_NAMING;
   const contexts = nameContexts(frames, request.baseNames);
   const nameLabels = frameLabels(frames.map(frame => frame.name));
   const nameProblems = namingErrors(frames.map((frame, index) => ({ ...contexts.get(frame.id)!, label: nameLabels[index] })), targets, naming);
   if (nameProblems.length) throw new Error(nameProblems.join('\n'));
-  const candidates = await replacementsFor(frames, targets, primary, request.baseNames, naming);
+  const candidates = await replacementsFor(frames, targets, primary, request.baseNames, naming, pageMode);
   const replacements = request.collisionMode === 'replace' ? candidates : [];
   if (replacements.map(item => item.id).sort().join('|') !== [...request.confirmedReplacementIds].sort().join('|')) {
     throw new Error('I frame da sostituire sono cambiati: verifica di nuovo la lista');
@@ -518,7 +576,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
     updates.set(frame.id, perLanguage);
   }
 
-  let page = exportPage();
+  let page = outputPage(pageMode, frames);
   const originalPage = figma.currentPage;
   let newPage = false;
   if (!page) {
@@ -533,12 +591,22 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
   const reorderedLayers: LayerOrderSnapshot[] = [];
   try {
     await page.loadAsync();
-    const occupied = new Set([...page.children.map(node => node.name), ...exportFrames(page).map(node => node.name)]);
+    const exportOnly = pageMode === 'export';
+    // Nella pagina dei frame sorgente contano solo i nomi degli export: il sorgente Hero_NL non deve spingere l'export a Hero_v2_NL,
+    // altrimenti la generazione successiva non troverebbe mai l'export da sostituire.
+    const isOutput = (node: SceneNode): boolean => node.type === 'FRAME' && Boolean(managedRole(node));
+    const occupied = new Set([
+      ...page.children.filter(node => exportOnly || isOutput(node)).map(node => node.name),
+      ...exportFrames(page).filter(node => exportOnly || isOutput(node)).map(node => node.name)
+    ]);
     const gap = 80;
     const columnWidth = Math.max(
       ...frames.map(frame => frame.width),
       ...exportFrames(page).filter(node => Boolean(managedRole(node))).map(node => node.width)
     );
+    // Nella pagina dei frame sorgente gli export si affiancano a destra del contenuto, allineati in alto.
+    const contentTop = pageMode === 'source' && page.children.length ? Math.min(...page.children.map(node => node.y)) : 0;
+    const pageDone = page.name;
     if (sectionMode !== 'none') {
       const padding = 56;
       const allExportFrames = exportFrames(page);
@@ -550,14 +618,19 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         const key = sectionKey(language, sectionMode);
         let section = sectionByKey.get(key);
         if (!section) {
-          section = page.children.find((node): node is SectionNode => node.type === 'SECTION' && node.name === `${key}/`);
+          const name = sectionMode === 'custom' ? sectionName : `${key}/`;
+          section = page.children.find((node): node is SectionNode => node.type === 'SECTION' && node.name === name);
+          if (section && pageMode === 'source' && frames.some(frame => !managedRole(frame) && isInside(frame, section!))) {
+            throw new Error(`La section "${name}" contiene i frame selezionati: scegli un altro nome o crea gli export in EXPORT`);
+          }
           if (!section) {
             section = figma.createSection();
             createdSections.push(section);
             page.appendChild(section);
-            section.name = `${key}/`;
+            section.name = name;
+            section.fills = [SECTION_FILL];
             section.x = nextSectionX;
-            section.y = 0;
+            section.y = contentTop;
             section.resize(columnWidth + padding * 2, padding * 2 + Math.max(...frames.map(frame => frame.height)));
             nextSectionX += section.width + gap;
           } else {
@@ -645,17 +718,28 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         section.x = sectionX;
         sectionX += section.width + gap;
       }
-      for (const section of targetSections) orderCanvasLayers(section, 'FRAME', reorderedLayers);
-      orderCanvasLayers(page, 'SECTION', reorderedLayers);
+      for (const section of targetSections) {
+        orderCanvasLayers(section, 'FRAME', reorderedLayers, node => exportOnly || isOutput(node));
+      }
+      orderCanvasLayers(page, 'SECTION', reorderedLayers, node => exportOnly || targetSections.includes(node as SectionNode));
       await figma.setCurrentPageAsync(page);
       page.selection = selectedMasters;
       figma.viewport.scrollAndZoomIntoView(selectedMasters);
       for (const old of replacements) byId.get(old.id)?.remove();
-      for (const master of selectedMasters) master.setPluginData(DATA.sectionMode, sectionMode);
-      return { names: created.map(node => node.name), warnings };
+      for (const master of selectedMasters) rememberSettings(master, sectionMode, sectionName);
+      return { names: created.map(node => node.name), warnings, page: pageDone };
     }
     const columnX = new Map(targets.map((language, index) => [language, index * (columnWidth + gap)]));
-    let nextY = page.children.length ? Math.max(...page.children.map(node => node.y + node.height)) + gap : 0;
+    // Nella pagina dei frame gli export formano un'area a destra del contenuto del designer e i gruppi si impilano
+    // in verticale, come in EXPORT: aggiungere una lingua a un gruppo precedente allarga la sua riga senza invadere le altre.
+    const designerContent = page.children.filter(node => !isOutput(node));
+    const placedOutputs = page.children.filter(isOutput);
+    const originX = pageMode === 'source'
+      ? Math.max(0, ...designerContent.map(node => node.x + node.width + gap), placedOutputs.length ? Math.min(...placedOutputs.map(node => node.x)) : 0)
+      : 0;
+    let nextY = pageMode === 'source'
+      ? placedOutputs.length ? Math.max(...placedOutputs.map(node => node.y + node.height)) + gap : contentTop
+      : page.children.length ? Math.max(...page.children.map(node => node.y + node.height)) + gap : 0;
     const selectedMasters: FrameNode[] = [];
     for (const frame of frames) {
       const existingMaster = managedRole(frame) === 'master' && request.collisionMode === 'replace';
@@ -670,7 +754,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         created.push(master);
         page.appendChild(master);
         master.name = oldMaster?.name ?? groupNames?.get(primary) ?? outputName(context, primary, naming, occupied);
-        master.x = 0;
+        master.x = oldMasterNode?.parent === page ? oldMasterNode.x : originX;
         master.y = rowY;
         const copiedTexts = textNodes(master);
         const originals = textNodes(frame);
@@ -706,7 +790,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
       }
       if (!existingMaster && !oldMasterNode) nextY += master.height + gap;
     }
-    orderCanvasLayers(page, 'FRAME', reorderedLayers);
+    orderCanvasLayers(page, 'FRAME', reorderedLayers, node => exportOnly || isOutput(node));
     await figma.setCurrentPageAsync(page);
     page.selection = selectedMasters;
     figma.viewport.scrollAndZoomIntoView(selectedMasters);
@@ -714,8 +798,8 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
       const node = exportFrames(page).find(child => child.id === old.id);
       if (node) node.remove();
     }
-    for (const master of selectedMasters) master.setPluginData(DATA.sectionMode, sectionMode);
-    return { names: created.map(node => node.name), warnings };
+    for (const master of selectedMasters) rememberSettings(master, sectionMode, sectionName);
+    return { names: created.map(node => node.name), warnings, page: pageDone };
   } catch (error) {
     for (const node of created) if (!node.removed) node.remove();
     for (const { frame, parent, x, y } of movedMasters.reverse()) {
@@ -735,11 +819,18 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
   }
 }
 
+function rememberSettings(master: FrameNode, sectionMode: ExportSectionMode, sectionName: string): void {
+  master.setPluginData(DATA.sectionMode, sectionMode);
+  master.setPluginData(DATA.sectionName, sectionName);
+}
+
 async function planFor(message: InspectRequest): Promise<{ replacements: Replacement[]; selections: Array<{ frame: string; language: string; action: 'master' | 'replace' | 'create' }> }> {
   const frames = selectedForRequest(message.frameIds);
   const primary = normalizeLanguage(message.primary);
   const targets = [...new Set([primary, ...message.targets.map(normalizeLanguage)])];
-  const replacements = await replacementsFor(frames, targets, primary, message.baseNames, message.naming ?? DEFAULT_NAMING);
+  const pageMode = message.pageMode ?? 'export';
+  if (pageMode !== 'export' && pageMode !== 'source') throw new Error('Pagina degli export non valida');
+  const replacements = await replacementsFor(frames, targets, primary, message.baseNames, message.naming ?? DEFAULT_NAMING, pageMode);
   const selections = frames.flatMap(frame => targets.map(language => ({
     frame: frame.name,
     language,
@@ -758,9 +849,7 @@ async function ensureSelection(frameIds: string[]): Promise<void> {
     if (!node || node.type !== 'FRAME' || node.removed) throw new Error('Un frame selezionato non esiste più: seleziona di nuovo i frame in Figma e ripeti l’abbinamento');
     frames.push(node);
   }
-  const pages = new Set(frames.map(frame => exportParentPage(frame)));
-  const page = [...pages][0];
-  if (pages.size !== 1 || !page) throw new Error('I frame selezionati si trovano su pagine diverse');
+  const page = sourcePage(frames);
   await figma.setCurrentPageAsync(page);
   page.selection = frames;
 }
@@ -871,7 +960,7 @@ figma.ui.onmessage = async (message: GenerateRequest | InspectRequest | SaveLang
       figma.ui.postMessage({ kind: 'generation-plan', ...await planFor(message) });
     } else if (message.kind === 'generate') {
       generationInProgress = true;
-      let result: { names: string[]; warnings: string[] };
+      let result: { names: string[]; warnings: string[]; page: string };
       try { result = await generate(message); }
       finally { generationInProgress = false; await sendSelection(); }
       figma.ui.postMessage({ kind: 'done', ...result });

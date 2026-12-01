@@ -43,7 +43,8 @@ type Session = {
   sheetRows: string[][];
   model: ExcelModel | null;
   recognition: Recognition | null;
-  usedSettings: { naming: { template: string; start: number }; sections: SectionMode; languages: string[] } | null;
+  // sections null = section unica con nome personalizzato: vale per la campagna, non si propone di ricordarla nel profilo.
+  usedSettings: UsedSettings | null;
   excel: ExcelConfig | null;
   selection: FrameInfo[] | null;
   layers: Array<LayerRef & { markup: string }>;
@@ -76,7 +77,7 @@ Il Brand è un aiuto, non un vincolo: si può lavorare senza Brand e quando c'è
 3. SELEZIONE — chiedi di selezionare i frame in Figma con il plugin aperto (bridge_status, get_selection).
 4. ABBINAMENTO — chiama match_selection con le colonne confermate. La Colonna sorgente si sceglie dai dati (sourceChoice): se differisce dalla lingua principale del profilo riportalo in una riga. Presenta UN SOLO riepilogo: abbinamenti simili (con punteggio), abbinamenti ambigui ("ambiguous": lo stesso testo in più righe con traduzioni diverse; mostra le traduzioni di ogni riga e fai scegliere la riga, poi passala in confirm_matches assign), Livelli orfani e Celle multi-livello (queste ultime vanno sistemate dal designer, non abbinarle). Se tra gli orfani ci sono livelli di contorno (To:, Reply to:, date, logo) proponi di escluderli con exclude_layers (restano nel Profilo brand, o nella sessione se non c'è Brand) e richiama match_selection. Registra le decisioni con confirm_matches.
    LINGUE — solo ora, dopo l'abbinamento, proponi le lingue da generare: quelle in "languages.needed" (le colonne con almeno una traduzione nelle righe usate dai frame). Le lingue in "languages.notNeeded" hanno traduzioni solo in righe che non sono nei frame selezionati (es. un disclaimer): non proporle e dillo in una riga. Se una lingua necessaria ha celle vuote (missingRows), segnalalo. Chiedi conferma.
-5. GENERAZIONE — chiama generate_exports con le lingue confermate. Se risponde "confirm-settings", PRIMA di esportare fai le domande in "questions" con lo strumento AskUserQuestion (una domanda per voce, opzioni con gli esempi di nome o di section, la consigliata per prima): suffisso Lang o Lang-Country e section (divise per country, divise per lang, no). Non scegliere tu: di base il paese non va nel nome se la lingua non ha altre varianti (EN_GB → EN), salvo che il designer scelga Lang-Country. Poi richiama con language_suffix e section_mode. Se risponde "conflict", chiedi se sostituire (replace) o creare una nuova versione (version) e richiama con on_conflict.
+5. GENERAZIONE — chiama generate_exports con le lingue confermate. Se risponde "confirm-settings", PRIMA di esportare fai le domande in "questions" con lo strumento AskUserQuestion (una domanda per voce, opzioni con gli esempi di nome o di section, la consigliata per prima): suffisso Lang o Lang-Country, section (divise per country, divise per lang, una sola con nome personalizzato — in quel caso chiedi il nome —, no) e pagina (EXPORT o stessa pagina dei frame). Non scegliere tu: di base il paese non va nel nome se la lingua non ha altre varianti (EN_GB → EN), salvo che il designer scelga Lang-Country. Poi richiama con language_suffix, section_mode, section_name (solo per la section personalizzata) e page. Se risponde "conflict", chiedi se sostituire (replace) o creare una nuova versione (version) e richiama con on_conflict.
 6. EXCEL AGGIORNATO — solo se le traduzioni vengono da un Excel sul Mac (analyze_client_excel); con load_translations salta questo passo. Chiama write_updated_excel. Di base la copia contiene SOLO le righe usate dai frame e non aggiunge i Livelli orfani (aggiungili con add_orphans solo se il designer lo chiede). Non sovrascrivere celle piene: mostra i conflitti e passa overwrite solo per quelle che il designer conferma.
 7. TRADUZIONE AI (facoltativa) — alla fine chiedi SOLO se il designer vuole tradurre le celle vuote (list_empty_cells ne dà il numero). Se sì, traduci rispettando il Glossario brand (se c'è un Brand), fai rivedere le traduzioni, salvale con save_ai_translations e rilancia generate_exports (e write_updated_excel se c'è un Excel sul Mac).
 8. REFERENCE — chiama pending_profile_updates. Senza Brand chiedi se salvare questo Excel come reference per la prossima volta (proponi suggestedName, il designer può cambiarlo). Con un Brand, se ci sono novità (Modello Excel, lingue, impostazioni usate diverse dal profilo), elencale in una riga e chiedi se ricordarle. Solo dopo un sì chiama apply_profile_updates; con un no il profilo non cambia.`;
@@ -615,16 +616,19 @@ export function createMcpServer(deps: {
 
   // ---------- generazione in Figma ----------
   register('generate_exports',
-    'Fa generare al plugin le varianti linguistiche in EXPORT per i frame selezionati: è il plugin a scrivere i testi in Figma, quindi non serve il link del file né un altro MCP Figma. Senza language_suffix o section_mode risponde "confirm-settings" con gli esempi di nome: chiedi al designer con AskUserQuestion e richiama passando le risposte. Se esistono già export con gli stessi nomi risponde "conflict": chiedi se sostituire o creare una nuova versione e richiama con on_conflict.',
+    'Fa generare al plugin le varianti linguistiche dei frame selezionati, nella pagina EXPORT o nella stessa pagina dei frame: è il plugin a scrivere i testi in Figma, quindi non serve il link del file né un altro MCP Figma. Senza language_suffix, section_mode o page risponde "confirm-settings" con gli esempi: chiedi al designer con AskUserQuestion e richiama passando le risposte. Se esistono già export con gli stessi nomi risponde "conflict": chiedi se sostituire o creare una nuova versione e richiama con on_conflict.',
     {
       languages: z.array(z.string()).optional().describe('Lingue da generare (default: quelle con traduzioni nelle righe usate dai frame, vedi languages.needed)'),
       on_conflict: z.enum(['replace', 'version']).optional(),
       language_suffix: z.enum(['lang', 'lang-country']).optional()
         .describe('Suffisso del nome: lang = solo lingua (EN_GB → EN) quando la lingua non ha altre varianti tra quelle generate; lang-country = codice completo (EN_GB)'),
-      section_mode: z.enum(['none', 'locale', 'base']).optional()
-        .describe('Section degli export: locale = una per lingua-paese (en_gb/), base = una per lingua (en/, con le sue varianti), none = nessuna')
+      section_mode: z.enum(['none', 'locale', 'base', 'custom']).optional()
+        .describe('Section degli export: locale = una per lingua-paese (en_gb/), base = una per lingua (en/, con le sue varianti), custom = una sola section con il nome section_name (tutte le lingue in colonne), none = nessuna'),
+      section_name: z.string().optional().describe('Nome della section unica, solo con section_mode custom (es. "Campagna Natale")'),
+      page: z.enum(['export', 'source']).optional()
+        .describe('Dove creare gli export: export = pagina EXPORT (creata se manca), source = stessa pagina dei frame selezionati, a destra del contenuto')
     },
-    async ({ languages, on_conflict, language_suffix, section_mode }) => {
+    async ({ languages, on_conflict, language_suffix, section_mode, section_name, page: requestedPage }) => {
       const brand = session.brand;
       const excel = requireExcel();
       const frames = session.selection;
@@ -674,9 +678,17 @@ export function createMcpServer(deps: {
       const frameIds = frames.map(frame => frame.id);
       const baseNames = Object.fromEntries(frames.map(frame => [frame.id, ui?.baseNames[frame.id]?.trim() || frame.baseName]));
       const suggestedSections = ui?.sectionMode ?? brand?.sections ?? 'none';
+      const suggestedPage = ui?.pageMode ?? 'export';
+      // Un MASTER si aggiorna nella pagina in cui si trova: per rieditarlo non serve chiedere dove creare gli export.
+      const masterPages = new Set(frames.filter(frame => frame.managedRole === 'master').map(frame => frame.exportPageMode));
+      const page = requestedPage ?? (masterPages.size === 1 && frames.every(frame => frame.managedRole === 'master') ? [...masterPages][0] : undefined);
+      // Con la section unica il nome lo dà il designer; se nel plugin ha già scelto la section unica vale quello.
+      const uiSectionName = ui?.sectionMode === 'custom' ? ui.sectionName?.trim() ?? '' : '';
+      const sectionName = section_mode === 'custom' ? section_name?.trim() || uiSectionName : '';
+      const missingSectionName = section_mode === 'custom' && !sectionName;
       // Il suffisso conta solo se qualche lingua ha un paese: con EN, DE, FR i due modi danno gli stessi nomi.
       const suffixMatters = targets.some(code => code.includes('_'));
-      if ((suffixMatters && !language_suffix) || !section_mode) {
+      if ((suffixMatters && !language_suffix) || !section_mode || missingSectionName || !page) {
         const sample = frames[0];
         const context = { name: baseNames[sample.id], index: 0, count: frames.length, width: sample.width ?? 0, height: sample.height ?? 0 };
         const names = (suffix: LanguageSuffix) => targets.map(code =>
@@ -684,7 +696,7 @@ export function createMcpServer(deps: {
         const kept = targets.filter(code => code.includes('_') && !shortLanguages(targets, 'lang').includes(code));
         return {
           status: 'confirm-settings',
-          message: 'Prima di generare chiedi al designer, con AskUserQuestion e una domanda per ciascun punto in "questions", le impostazioni mancanti. Mostra gli esempi nelle opzioni. Poi richiama generate_exports con language_suffix e section_mode (e languages se le avevi passate).',
+          message: 'Prima di generare chiedi al designer, con AskUserQuestion e una domanda per ciascun punto in "questions", le impostazioni mancanti. Mostra gli esempi nelle opzioni. Se sceglie la section con nome personalizzato chiedigli il nome (risposta libera). Poi richiama generate_exports con language_suffix, section_mode, section_name se serve e page (e languages se le avevi passate).',
           questions: [
             ...(suffixMatters && !language_suffix ? [{
               param: 'language_suffix',
@@ -701,15 +713,30 @@ export function createMcpServer(deps: {
               options: [
                 { value: 'locale', label: 'Sì, divise per country', example: [...new Set(targets.map(code => `${code.toLowerCase()}/`))] },
                 { value: 'base', label: 'Sì, divise per lang', example: [...new Set(targets.map(code => `${code.split('_')[0].toLowerCase()}/`))] },
+                { value: 'custom', label: 'Sì, una sola section con nome personalizzato', example: uiSectionName ? [uiSectionName] : undefined,
+                  note: 'Tutte le lingue nella stessa section; passa il nome in section_name' },
                 { value: 'none', label: 'No' }
               ].map(option => ({ ...option, recommended: option.value === suggestedSections || undefined }))
+            }] : []),
+            ...(missingSectionName ? [{
+              param: 'section_name',
+              question: 'Come vuoi chiamare la section?',
+              freeText: true
+            }] : []),
+            ...(!page ? [{
+              param: 'page',
+              question: 'Dove vuoi creare gli export?',
+              options: [
+                { value: 'export', label: 'Nella pagina EXPORT', example: ['EXPORT'] },
+                { value: 'source', label: 'Nella stessa pagina dei frame selezionati', note: 'Gli export si affiancano a destra del contenuto della pagina' }
+              ].map(option => ({ ...option, recommended: option.value === suggestedPage || undefined }))
             }] : [])
           ]
         };
       }
       const suffix: LanguageSuffix = language_suffix ?? 'lang';
       const finalNaming: NamingOptions = { ...naming, shortLanguages: shortLanguages(targets, suffix) };
-      const base = { frameIds, targets, primary, baseNames, naming: finalNaming };
+      const base = { frameIds, targets, primary, baseNames, naming: finalNaming, pageMode: page };
       const sectionMode = section_mode;
       const plan = await deps.bridge.request<{ replacements: Array<{ id: string; name: string; language: string }> }>('plan', base);
       if (plan.replacements.length && !on_conflict) {
@@ -720,19 +747,22 @@ export function createMcpServer(deps: {
         };
       }
       const replace = on_conflict === 'replace' && plan.replacements.length > 0;
-      const result = await deps.bridge.request<{ names: string[]; warnings: string[] }>('generate', {
+      const result = await deps.bridge.request<{ names: string[]; warnings: string[]; page?: string }>('generate', {
         kind: 'generate', ...base, rows,
-        sectionMode,
+        sectionMode, sectionName,
         collisionMode: replace ? 'replace' : 'version',
         confirmedReplacementIds: replace ? plan.replacements.map(item => item.id) : []
       }, 300_000);
       session.generated = { frameIds, languages: targets, rows };
-      session.usedSettings = { naming: { template: naming.template, start: naming.start }, sections: sectionMode, languages: targets };
+      session.usedSettings = { naming: { template: naming.template, start: naming.start }, sections: sectionMode === 'custom' ? null : sectionMode, languages: targets };
       const fallbacks = result.warnings.filter(item => / usato /.test(item)).length;
       const differences = brand ? settingsDifferences(brand, session.usedSettings) : [];
       return {
-        status: 'done', created: result.names, fallbackCells: fallbacks, warnings: result.warnings,
-        usedSettings: { source: fromPlugin ? 'plugin' : brand ? 'profilo brand' : 'default', nameTemplate: naming.template, languageSuffix: suffix, baseNames: base.baseNames, sectionMode },
+        status: 'done', created: result.names, page: result.page ?? null, fallbackCells: fallbacks, warnings: result.warnings,
+        usedSettings: {
+          source: fromPlugin ? 'plugin' : brand ? 'profilo brand' : 'default', nameTemplate: naming.template, languageSuffix: suffix,
+          baseNames: base.baseNames, sectionMode, ...(sectionName ? { sectionName } : {}), page
+        },
         profileSuggestion: differences.length
           ? `Impostazioni diverse da ${brand!.name}: ${differences.join('; ')}. A fine sessione chiedi in una riga se ricordarle (pending_profile_updates).`
           : undefined
@@ -900,7 +930,7 @@ export function createMcpServer(deps: {
           name: profileName,
           primaryLanguage: session.excel?.primary,
           languages: result.includes.languages,
-          ...(used ? { naming: used.naming, sections: used.sections } : {}),
+          ...(used ? { naming: used.naming, ...(used.sections ? { sections: used.sections } : {}) } : {}),
           ignoredLayers: session.scratch.ignoredLayers,
           confirmedMatches: session.scratch.confirmedMatches,
           excelModels: [model]
@@ -924,8 +954,8 @@ export function createMcpServer(deps: {
       }
       if (settings === true && used) {
         next.naming = used.naming;
-        next.sections = used.sections;
-        applied.push('modello del nome e section');
+        if (used.sections) next.sections = used.sections;
+        applied.push(used.sections ? 'modello del nome e section' : 'modello del nome');
       }
       if (!applied.length) return { updated: brand.name, applied, message: 'Nulla da aggiornare' };
       if (!next.primaryLanguage && session.excel) next.primaryLanguage = session.excel.primary;
@@ -988,11 +1018,13 @@ function profileDifferences(profile: BrandProfile, model?: ExcelModel | null, ex
   return notes;
 }
 
-function settingsDifferences(profile: BrandProfile, used: { naming: { template: string; start: number }; sections: SectionMode; languages: string[] }): string[] {
+type UsedSettings = { naming: { template: string; start: number }; sections: SectionMode | null; languages: string[] };
+
+function settingsDifferences(profile: BrandProfile, used: UsedSettings): string[] {
   const notes: string[] = [];
   const naming = profileNaming(profile);
   if (naming.template !== used.naming.template || naming.start !== used.naming.start) notes.push(`nome di output ${used.naming.template} invece di ${naming.template}`);
-  if ((profile.sections ?? 'none') !== used.sections) notes.push(`section ${used.sections} invece di ${profile.sections ?? 'none'}`);
+  if (used.sections && (profile.sections ?? 'none') !== used.sections) notes.push(`section ${used.sections} invece di ${profile.sections ?? 'none'}`);
   const extra = used.languages.filter(code => !knownLanguage(profile, code));
   if (extra.length) notes.push(`lingue ${extra.join(', ')} non nel profilo`);
   return notes;

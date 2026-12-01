@@ -4,6 +4,10 @@ export const SHEET_NAME = 'Translations';
 export const FIXED_HEADERS = ['Frame', 'Key', 'Traduci'];
 
 export type TextLayerInfo = { id: string; key: string; text: string; markup: string };
+// Come raggruppare gli export: nessuna section, una per lingua-paese, una per lingua base o una sola con nome scelto.
+export type ExportSectionMode = 'none' | 'locale' | 'base' | 'custom';
+// Dove creare gli export: nella pagina EXPORT o nella stessa pagina dei frame selezionati.
+export type ExportPageMode = 'export' | 'source';
 export type FrameInfo = {
   id: string;
   name: string;
@@ -14,7 +18,9 @@ export type FrameInfo = {
   height?: number;
   sourceLanguage: string;
   managedRole?: 'master' | 'locale';
-  exportSectionMode?: 'none' | 'locale' | 'base';
+  exportSectionMode?: ExportSectionMode;
+  exportSectionName?: string;
+  exportPageMode?: ExportPageMode;
   groupId?: string;
   existingTranslations?: Record<string, Record<string, string>>;
   hiddenTextLayers?: number;

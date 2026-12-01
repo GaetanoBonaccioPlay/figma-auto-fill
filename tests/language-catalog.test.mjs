@@ -15,12 +15,12 @@ test('preset lingua e paese nell’ordine richiesto', () => {
 });
 
 test('impostazioni salvate normalizzate e ripristino EN', () => {
-  assert.deepEqual(readLanguageSettings(null), { selected: ['EN'], primary: 'EN', extra: [], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1 });
+  assert.deepEqual(readLanguageSettings(null), { selected: ['EN'], primary: 'EN', extra: [], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1, exportPage: 'export' });
   assert.deepEqual(readLanguageSettings({ selected: ['EN_gb', 'DE_BE', 'EN_GB', 'NM'], primary: 'IT', extra: ['ES_MX'] }), {
-    selected: ['EN_GB', 'DE_BE'], primary: 'IT', extra: ['ES_MX'], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1
+    selected: ['EN_GB', 'DE_BE'], primary: 'IT', extra: ['ES_MX'], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1, exportPage: 'export'
   });
   assert.deepEqual(readLanguageSettings({ selected: ['SV_SE'], primary: 'SV_SE', extra: [] }), {
-    selected: ['SV_SE'], primary: 'SV_SE', extra: [], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1
+    selected: ['SV_SE'], primary: 'SV_SE', extra: [], columnOrder: [], nameTemplate: '{Nome}', numberStart: 1, exportPage: 'export'
   });
 });
 

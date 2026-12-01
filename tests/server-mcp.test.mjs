@@ -217,7 +217,7 @@ test('traduzioni dalla chat o da un allegato: arrivano al plugin senza Excel sul
     assert.deepEqual([match.summary.exact, match.summary.orphans], [3, 0]);
     assert.equal(match.sourceChoice.language, 'IT');
     assert.deepEqual(match.languages.needed, ['IT', 'EN', 'DE']);
-    const done = (await env.call('generate_exports', { section_mode: 'none' })).data;
+    const done = (await env.call('generate_exports', { page: 'export', section_mode: 'none' })).data;
     assert.equal(done.status, 'done');
     assert.deepEqual(state.generated.targets, ['IT', 'EN', 'DE']);
     assert.equal(state.generated.rows.find(row => row.key === 'cta').values.EN, 'Shop now');
@@ -301,14 +301,14 @@ test('dialogo completo: brand → Excel → lingue → abbinamento → generazio
     // prima di esportare l'agente chiede le impostazioni: qui solo la section (IT, EN, DE non hanno paese)
     const settings = (await env.call('generate_exports')).data;
     assert.equal(settings.status, 'confirm-settings');
-    assert.deepEqual(settings.questions.map(item => item.param), ['section_mode']);
+    assert.deepEqual(settings.questions.map(item => item.param), ['section_mode', 'page']);
     assert.equal(settings.questions[0].options.find(option => option.recommended).value, 'locale', 'consigliata quella del profilo');
     assert.equal(state.generated, undefined, 'nessuna generazione prima delle risposte');
-    const conflict = (await env.call('generate_exports', { section_mode: 'locale' })).data;
+    const conflict = (await env.call('generate_exports', { page: 'export', section_mode: 'locale' })).data;
     assert.equal(conflict.status, 'conflict');
     assert.deepEqual(conflict.existing, [{ name: 'Hero_EN', language: 'EN' }]);
     assert.equal(state.generated, undefined, 'nessuna generazione senza scelta');
-    const done = (await env.call('generate_exports', { on_conflict: 'replace', section_mode: 'locale' })).data;
+    const done = (await env.call('generate_exports', { on_conflict: 'replace', page: 'export', section_mode: 'locale' })).data;
     assert.equal(done.status, 'done');
     assert.equal(done.fallbackCells, 1);
     assert.equal(state.generated.collisionMode, 'replace');
@@ -365,7 +365,7 @@ test('dialogo completo: brand → Excel → lingue → abbinamento → generazio
     assert.match((await env.call('save_ai_translations', { translations: [{ row: 2, language: 'IT', text: 'x' }] })).text, /non traducibile/);
     assert.equal((await env.call('save_ai_translations', { translations: [{ row: 2, language: 'FR', text: 'Découvrez la nouvelle collection' }] })).data.saved, 1);
     assert.equal((await env.call('list_empty_cells')).data.count, 2);
-    await env.call('generate_exports', { on_conflict: 'replace', section_mode: 'locale' }); // rigenera: le correzioni manuali vengono perse nel finto, come in un nuovo export
+    await env.call('generate_exports', { on_conflict: 'replace', page: 'export', section_mode: 'locale' }); // rigenera: le correzioni manuali vengono perse nel finto, come in un nuovo export
     state.manual = { cta: { DE: 'Jetzt kaufen' } };
     state.exports = exportsFrom(state.generated, state.manual);
     assert.deepEqual(state.generated.targets, ['IT', 'EN', 'DE', 'FR'], 'con una Traduzione AI anche FR diventa necessaria');
@@ -456,12 +456,35 @@ test('usa modello del nome, nome base e section compilati nel plugin, non i defa
       const ask = (await env.call('generate_exports')).data;
       assert.equal(ask.status, 'confirm-settings');
       assert.equal(ask.questions[0].options.find(option => option.recommended).value, 'base', 'consigliata la section scelta nel plugin');
-      const done = (await env.call('generate_exports', { section_mode: 'base' })).data;
+      const done = (await env.call('generate_exports', { page: 'export', section_mode: 'base' })).data;
       assert.equal(done.status, 'done');
       assert.deepEqual(state.generated.naming, { template: '{Data}_{Nome}-{Lingua}-{Paese}', start: 3, date: '261109', shortLanguages: [] });
       assert.deepEqual(state.generated.baseNames, { '1:1': 'Hero' });
       assert.equal(state.generated.sectionMode, 'base');
-      assert.deepEqual(done.usedSettings, { source: 'plugin', nameTemplate: '{Data}_{Nome}-{Lingua}-{Paese}', languageSuffix: 'lang', baseNames: { '1:1': 'Hero' }, sectionMode: 'base' });
+      assert.deepEqual(done.usedSettings, { source: 'plugin', nameTemplate: '{Data}_{Nome}-{Lingua}-{Paese}', languageSuffix: 'lang', baseNames: { '1:1': 'Hero' }, sectionMode: 'base', page: 'export' });
+      assert.equal(state.generated.pageMode, 'export');
+
+      // section unica: senza nome lo chiede, ma se il designer l'ha già scritto nel plugin usa quello
+      state.ui.pageMode = 'source';
+      const askName = (await env.call('generate_exports', { section_mode: 'custom', on_conflict: 'version' })).data;
+      assert.equal(askName.status, 'confirm-settings');
+      assert.deepEqual(askName.questions.map(item => item.param), ['section_name', 'page']);
+      assert.equal(askName.questions[1].options.find(option => option.recommended).value, 'source', 'consigliata la pagina scelta nel plugin');
+      const custom = (await env.call('generate_exports', { section_mode: 'custom', section_name: ' Natale ', page: 'source', on_conflict: 'version' })).data;
+      assert.equal(custom.status, 'done');
+      assert.equal(state.generated.sectionMode, 'custom');
+      assert.equal(state.generated.sectionName, 'Natale');
+      assert.equal(state.generated.pageMode, 'source');
+      assert.equal(custom.usedSettings.sectionName, 'Natale');
+      state.ui.sectionMode = 'custom';
+      state.ui.sectionName = 'Dal plugin';
+      await env.call('generate_exports', { section_mode: 'custom', page: 'source', on_conflict: 'version' });
+      assert.equal(state.generated.sectionName, 'Dal plugin');
+      const pending = (await env.call('pending_profile_updates')).data;
+      assert.ok(!JSON.stringify(pending).includes('custom'), 'la section unica vale per la campagna, non si propone al profilo');
+      state.ui.sectionMode = 'base';
+      delete state.ui.sectionName;
+      delete state.ui.pageMode;
 
       // lingue del plugin diverse da quelle dell'Excel: nessuna generazione finché il designer non sceglie
       state.ui.targets = ['EN', 'DE'];
@@ -471,7 +494,7 @@ test('usa modello del nome, nome base e section compilati nel plugin, non i defa
       assert.deepEqual(askLanguages.pluginLanguages, ['EN', 'DE']);
       assert.deepEqual(askLanguages.neededLanguages, ['EN', 'FR', 'DE']);
       assert.equal(state.generated, null, 'nessun export generato prima della risposta');
-      const chosen = (await env.call('generate_exports', { languages: ['EN', 'DE'], section_mode: 'locale' })).data;
+      const chosen = (await env.call('generate_exports', { languages: ['EN', 'DE'], page: 'export', section_mode: 'locale' })).data;
       assert.equal(chosen.status, 'done');
       assert.deepEqual(state.generated.targets, ['EN', 'DE']);
       assert.equal(state.generated.sectionMode, 'locale', 'un parametro esplicito vince sul plugin');
@@ -480,7 +503,7 @@ test('usa modello del nome, nome base e section compilati nel plugin, non i defa
       state.ui = null; // plugin senza stato UI: si ripiega sul profilo brand
       const askFallback = (await env.call('generate_exports')).data;
       assert.equal(askFallback.questions[0].options.find(option => option.recommended).value, 'none', 'senza stato UI consigliata la section del profilo');
-      const fallback = (await env.call('generate_exports', { section_mode: 'none' })).data;
+      const fallback = (await env.call('generate_exports', { page: 'export', section_mode: 'none' })).data;
       assert.equal(fallback.usedSettings.source, 'profilo brand');
       assert.equal(state.generated.naming.template, '{Nome}');
       assert.deepEqual(state.generated.baseNames, { '1:1': 'Hero' }, 'senza stato UI vale il nome base del frame');
@@ -516,10 +539,10 @@ test('lingue: servono solo quelle con traduzioni nelle righe usate dai frame, no
       assert.deepEqual(match.languages.needed, ['EN', 'FR', 'DE']);
       assert.deepEqual(match.languages.notNeeded, ['FR_CH', 'NL']);
       assert.deepEqual(match.languages.coverage.FR, { filled: 1, of: 2, missingRows: [3] });
-      await env.call('generate_exports', { section_mode: 'none' });
+      await env.call('generate_exports', { page: 'export', section_mode: 'none' });
       assert.deepEqual(state.generated.targets, ['EN', 'FR', 'DE'], 'il disclaimer non porta FR_CH e NL negli export');
       // il designer può comunque chiederle in modo esplicito
-      await env.call('generate_exports', { languages: ['FR', 'NL'], section_mode: 'none' });
+      await env.call('generate_exports', { languages: ['FR', 'NL'], page: 'export', section_mode: 'none' });
       assert.deepEqual(state.generated.targets, ['EN', 'FR', 'NL']);
     } finally { FRAME.textLayers = original; }
   } finally { await env.close(); }
@@ -588,7 +611,7 @@ test('l\'Excel originale non viene mai modificato, in nessun passo del dialogo n
     await env.connectPlugin(state);
     await env.call('match_selection'); await stillUntouched('match_selection');
     await env.call('confirm_matches', { accept_similar: 'all' }); await stillUntouched('confirm_matches');
-    await env.call('generate_exports', { section_mode: 'none' }); await stillUntouched('generate_exports');
+    await env.call('generate_exports', { page: 'export', section_mode: 'none' }); await stillUntouched('generate_exports');
     await env.call('list_empty_cells'); await stillUntouched('list_empty_cells');
     await env.call('save_ai_translations', { translations: [{ row: 2, language: 'DE', text: 'Entdecke die neue Kollektion' }] });
     await stillUntouched('save_ai_translations');
@@ -654,7 +677,7 @@ test('senza Brand: flusso completo fino all\'Excel aggiornato, fatti imparati ne
     const excluded = (await env.call('exclude_layers', { add: ['To:'] })).data;
     assert.equal(excluded.savedIn, 'sessione');
     assert.equal((await env.call('match_selection')).data.summary.excluded, 1, 'l\'esclusione vale per la sessione');
-    const done = (await env.call('generate_exports', { section_mode: 'none' })).data;
+    const done = (await env.call('generate_exports', { page: 'export', section_mode: 'none' })).data;
     assert.equal(done.status, 'done');
     assert.equal(done.usedSettings.source, 'default');
     assert.equal((await env.call('write_updated_excel')).isError, false);
@@ -699,7 +722,7 @@ test('Colonna sorgente dai dati: l\'Excel vince sulla lingua principale del prof
     assert.deepEqual([match.sourceChoice.column, match.sourceChoice.language, match.sourceChoice.differsFromProfile], ['B', 'DE', true]);
     assert.ok(match.warnings.some(item => /diversa dalla lingua principale del profilo \(EN\)/.test(item)));
     assert.equal(match.summary.exact, 1);
-    await env.call('generate_exports', { language_suffix: 'lang', section_mode: 'none' });
+    await env.call('generate_exports', { language_suffix: 'lang', page: 'export', section_mode: 'none' });
     const pending = (await env.call('pending_profile_updates')).data;
     assert.equal(pending.mode, 'update');
     assert.deepEqual(pending.changes.newLanguages, ['PT_BR']);
@@ -758,7 +781,7 @@ test('Profilo di base: fatti imparati e novità confermate diventano Aggiunte pe
     assert.equal((await env.call('exclude_layers', { add: ['Legal footer'] })).data.savedIn, 'profilo brand');
     assert.deepEqual(env.archive.additions('Aurora').ignoredLayers, ['Legal footer'], 'fatto imparato salvato subito come aggiunta');
     await env.call('match_selection');
-    const done = (await env.call('generate_exports', { languages: ['PT_BR'], language_suffix: 'lang', section_mode: 'none' })).data;
+    const done = (await env.call('generate_exports', { languages: ['PT_BR'], language_suffix: 'lang', page: 'export', section_mode: 'none' })).data;
     assert.match(done.profileSuggestion, /nome di output \{Nome\}_\{Lingua\}/);
 
     const pending = (await env.call('pending_profile_updates')).data;
@@ -857,7 +880,7 @@ test('Excel d\'agenzia Aurora: riconosciuto, e la mappatura IE/FI/NL/BE EN/AT vi
     assert.deepEqual(manual.columns.languages, { EN: 'A', FR: 'H' });
     assert.equal(manual.profileMapping, undefined);
     await env.call('match_selection');
-    await env.call('generate_exports', { languages: ['FR_BE', 'DE_AT'], language_suffix: 'lang-country', section_mode: 'none' });
+    await env.call('generate_exports', { languages: ['FR_BE', 'DE_AT'], language_suffix: 'lang-country', page: 'export', section_mode: 'none' });
     // FR_BE e DE_AT sono varianti di lingue che Aurora ha già: nessuna "lingua nuova" da ricordare
     assert.deepEqual((await env.call('pending_profile_updates')).data.changes?.newLanguages ?? [], []);
   } finally { await env.close(); }
@@ -885,15 +908,19 @@ test('prima di esportare chiede suffisso e section; con Lang il paese resta solo
       ]);
       assert.match(suffix.options[0].note, /DE_DE, DE_AT restano con il paese/);
       assert.deepEqual(sections.options.map(option => [option.label, option.value]), [
-        ['Sì, divise per country', 'locale'], ['Sì, divise per lang', 'base'], ['No', 'none']
+        ['Sì, divise per country', 'locale'], ['Sì, divise per lang', 'base'],
+        ['Sì, una sola section con nome personalizzato', 'custom'], ['No', 'none']
       ]);
+      const pageQuestion = ask.questions.find(item => item.param === 'page');
+      assert.deepEqual(pageQuestion.options.map(option => option.value), ['export', 'source']);
+      assert.equal(pageQuestion.options.find(option => option.recommended).value, 'export');
       assert.deepEqual(sections.options[1].example, ['en/', 'fr/', 'de/']);
 
-      const done = (await env.call('generate_exports', { language_suffix: 'lang', section_mode: 'base' })).data;
+      const done = (await env.call('generate_exports', { language_suffix: 'lang', page: 'export', section_mode: 'base' })).data;
       assert.equal(done.status, 'done');
       assert.deepEqual(state.generated.naming.shortLanguages, ['EN_GB', 'FR_FR']);
       assert.equal(state.generated.sectionMode, 'base');
-      await env.call('generate_exports', { language_suffix: 'lang-country', section_mode: 'none', on_conflict: 'version' });
+      await env.call('generate_exports', { language_suffix: 'lang-country', page: 'export', section_mode: 'none', on_conflict: 'version' });
       assert.deepEqual(state.generated.naming.shortLanguages, []);
     } finally { FRAME.textLayers = original; }
   } finally { await env.close(); }
@@ -916,13 +943,13 @@ test('stessa CTA in due righe con traduzioni diverse: ambiguo, generazione blocc
       [['cta', [[3, 'C1', 'Shop now'], [4, 'C2', 'Buy now']]]]);
     assert.ok(!match.exact.some(item => item.key === 'cta'));
 
-    const blocked = await env.call('generate_exports', { language_suffix: 'lang', section_mode: 'none' });
+    const blocked = await env.call('generate_exports', { language_suffix: 'lang', page: 'export', section_mode: 'none' });
     assert.equal(blocked.isError, true);
     assert.match(blocked.text, /ambigui.*Hero_IT \/ cta → righe 3, 4/);
 
     const confirmed = (await env.call('confirm_matches', { assign: [{ frame: 'Hero_IT', key: 'cta', row: 4 }] })).data;
     assert.equal(confirmed.ambiguous, undefined);
-    const done = (await env.call('generate_exports', { language_suffix: 'lang', section_mode: 'none' })).data;
+    const done = (await env.call('generate_exports', { language_suffix: 'lang', page: 'export', section_mode: 'none' })).data;
     assert.equal(done.status, 'done');
     const sent = (await env.connectPlugin()).calls.find(call => call.command === 'generate').payload;
     assert.equal(sent.rows.find(row => row.key === 'cta').values.EN, 'Buy now');

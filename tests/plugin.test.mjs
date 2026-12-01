@@ -370,6 +370,148 @@ test('un errore durante la generazione in section non lascia contenitori vuoti',
   assert.equal(figma.root.children[0].children.length, 1);
 });
 
+test('nella stessa pagina dei frame gli export si affiancano a destra senza creare EXPORT', async () => {
+  const { figma, sourceText, sourceFrame, messages } = pluginHarness();
+  const sourcePage = figma.currentPage;
+  const other = new sourceFrame.constructor('Note', []);
+  sourcePage.appendChild(other);
+  other.x = 0; other.y = 500;
+  const before = sourcePage.children.slice();
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source' });
+  const result = messages.at(-1);
+  assert.equal(result.kind, 'done');
+  assert.equal(result.page, 'Page 1');
+  assert.equal(figma.root.children.some(page => page.name === 'EXPORT'), false);
+  assert.equal(sourceText.characters, 'Sale');
+  const en = sourcePage.children.find(node => node.name === '260717_Hero_EN');
+  const nl = sourcePage.children.find(node => node.name === '260717_Hero_NL' && node !== sourceFrame);
+  assert.ok(en && nl);
+  assert.ok(en.x >= sourceFrame.x + sourceFrame.width + 80, 'a destra del contenuto');
+  assert.equal(en.y, 0, 'allineato in alto al contenuto');
+  assert.ok(nl.x >= en.x + en.width + 80);
+  assert.deepEqual(sourcePage.children.filter(node => before.includes(node)), before, 'i livelli del designer restano in ordine');
+
+  // riselezionando il sorgente la UI ritrova la pagina scelta e le traduzioni da sostituire
+  sourcePage.selection = [sourceFrame];
+  await figma.ui.onmessage({ kind: 'ready' });
+  assert.equal(messages.at(-1).frames[0].exportPageMode, 'source');
+  await figma.ui.onmessage({ kind: 'inspect', frameIds: [sourceFrame.id], targets: ['EN', 'NL'], primary: 'EN',
+    baseNames: { [sourceFrame.id]: '260717_Hero' }, pageMode: 'source' });
+  const plan = messages.at(-1);
+  assert.equal(plan.kind, 'generation-plan');
+  assert.deepEqual(Array.from(plan.replacements, item => item.name).sort(), ['260717_Hero_EN', '260717_Hero_NL']);
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source', collisionMode: 'replace',
+    confirmedReplacementIds: Array.from(plan.replacements, item => item.id) });
+  assert.equal(messages.at(-1).kind, 'done');
+  assert.equal(en.removed, true);
+  const replaced = sourcePage.children.find(node => node.name === '260717_Hero_EN');
+  assert.equal(replaced.x, en.x, 'la sostituzione resta al suo posto');
+});
+
+test('nella pagina dei frame una lingua aggiunta a un gruppo precedente non copre il gruppo successivo', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const page = figma.currentPage;
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source' });
+  page.selection = [sourceFrame];
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source' });
+  assert.equal(messages.at(-1).kind, 'done');
+  const first = page.children.find(node => node.name === '260717_Hero_EN');
+  const second = page.children.find(node => node.name === '260717_Hero_v2_EN');
+  assert.equal(second.x, first.x, 'i gruppi si impilano nella stessa area');
+  assert.ok(second.y >= first.y + first.height + 80);
+
+  page.selection = [first];
+  const rows = [{ frame: first.name, key: 'headline', translate: true, values: { EN: 'Sale now', NL: '', DE: 'Ausverkauf' } }];
+  await figma.ui.onmessage({ kind: 'inspect', frameIds: [first.id], targets: ['EN', 'NL', 'DE'], primary: 'EN',
+    baseNames: { [first.id]: '260717_Hero' }, pageMode: 'source' });
+  const plan = messages.at(-1);
+  assert.equal(plan.kind, 'generation-plan');
+  await figma.ui.onmessage({ ...request(first.id), rows, targets: ['EN', 'NL', 'DE'], pageMode: 'source',
+    collisionMode: 'replace', confirmedReplacementIds: Array.from(plan.replacements, item => item.id) });
+  assert.equal(messages.at(-1).kind, 'done');
+  const de = page.children.find(node => node.name === '260717_Hero_DE');
+  assert.equal(de.y, first.y, 'la nuova lingua resta nella riga del suo MASTER');
+  const others = page.children.filter(node => node !== de && node.getPluginData('autoFillRole'));
+  const overlaps = node => de.x < node.x + node.width && node.x < de.x + de.width && de.y < node.y + node.height && node.y < de.y + de.height;
+  assert.deepEqual(others.filter(overlaps).map(node => node.name), []);
+});
+
+test('il MASTER creato nella pagina dei frame non si aggiorna in EXPORT', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source' });
+  const master = figma.currentPage.children.find(node => node.getPluginData('autoFillRole') === 'master');
+  figma.currentPage.selection = [master];
+  const rows = [{ frame: master.name, key: 'headline', translate: true, values: { EN: 'Sale now', NL: 'Uitverkoop' } }];
+  await figma.ui.onmessage({ ...request(master.id), rows, pageMode: 'export' });
+  assert.equal(messages.at(-1).kind, 'error');
+  assert.match(messages.at(-1).message, /non si trova in EXPORT/);
+});
+
+test('section unica con nome personalizzato: tutte le lingue in colonne, riusata alla generazione successiva', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const input = { ...request(sourceFrame.id), targets: ['EN', 'EN_GB', 'NL'], sectionMode: 'custom', sectionName: '  Campagna Natale ' };
+  input.rows[0].values.EN_GB = '';
+  await figma.ui.onmessage(input);
+  assert.equal(messages.at(-1).kind, 'done');
+  const page = figma.root.children.find(node => node.name === 'EXPORT');
+  assert.deepEqual(page.children.map(node => node.name), ['Campagna Natale']);
+  const section = page.children[0];
+  const byLanguage = code => section.children.find(node => node.getPluginData('autoFillLanguage') === code);
+  const [en, gb, nl] = ['EN', 'EN_GB', 'NL'].map(byLanguage);
+  assert.ok(gb.x >= en.x + en.width + 80);
+  assert.ok(nl.x >= gb.x + gb.width + 80);
+  assert.ok(en.x >= 56 && section.width - nl.x - nl.width >= 56);
+  assert.equal(en.getPluginData('autoFillSectionName'), 'Campagna Natale');
+  assert.deepEqual(JSON.parse(JSON.stringify(section.fills)), [{ type: 'SOLID', color: { r: 0x44 / 255, g: 0x44 / 255, b: 0x44 / 255 } }]);
+
+  figma.currentPage = figma.root.children[0];
+  await figma.ui.onmessage(input);
+  assert.equal(messages.at(-1).kind, 'done');
+  assert.deepEqual(page.children.map(node => node.name), ['Campagna Natale']);
+  assert.equal(section.children.length, 6);
+  const v2 = section.children.find(node => node.name === '260717_Hero_v2_EN');
+  assert.equal(v2.x, en.x, 'stessa colonna per la stessa lingua');
+  assert.ok(v2.y >= en.y + en.height + 80, 'nuova riga sotto la precedente');
+
+  figma.currentPage.selection = [sourceFrame];
+  await figma.ui.onmessage({ kind: 'ready' });
+  const snapshot = messages.at(-1).frames[0];
+  assert.equal(snapshot.exportSectionMode, 'custom');
+  assert.equal(snapshot.exportSectionName, 'Campagna Natale');
+  assert.equal(snapshot.exportPageMode, 'export');
+});
+
+test('section unica nella pagina dei frame: a destra del contenuto, mai sopra i frame sorgente', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const sourcePage = figma.currentPage;
+  await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source', sectionMode: 'custom', sectionName: 'Localizzati' });
+  assert.equal(messages.at(-1).kind, 'done');
+  const section = sourcePage.children.find(node => node.type === 'SECTION');
+  assert.equal(section.name, 'Localizzati');
+  assert.ok(section.x >= sourceFrame.x + sourceFrame.width + 80);
+  assert.equal(section.children.length, 2);
+  assert.equal(sourceFrame.parent, sourcePage);
+
+  // una section omonima che contiene i sorgenti non va spostata né riempita
+  const { figma: other, sourceFrame: source, messages: log } = pluginHarness();
+  const wrapper = other.createSection();
+  wrapper.name = 'Localizzati';
+  wrapper.appendChild(source);
+  other.currentPage.selection = [source];
+  await other.ui.onmessage({ ...request(source.id), pageMode: 'source', sectionMode: 'custom', sectionName: 'Localizzati' });
+  assert.equal(log.at(-1).kind, 'error');
+  assert.match(log.at(-1).message, /contiene i frame selezionati/);
+  assert.deepEqual(wrapper.children, [source]);
+});
+
+test('section unica senza nome: nessun export', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  await figma.ui.onmessage({ ...request(sourceFrame.id), sectionMode: 'custom', sectionName: '   ' });
+  assert.equal(messages.at(-1).kind, 'error');
+  assert.match(messages.at(-1).message, /nome della section/);
+  assert.equal(figma.root.children.some(page => page.name === 'EXPORT'), false);
+});
+
 test('un MASTER già presente in EXPORT entra nella section quando la funzione viene attivata', async () => {
   const { figma, sourceFrame, messages } = pluginHarness();
   await figma.ui.onmessage(request(sourceFrame.id));

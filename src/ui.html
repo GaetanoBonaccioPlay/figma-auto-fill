@@ -103,9 +103,22 @@
     </details>
 
     <details class="card collapsible" open>
-      <summary><h2>3. Crea o aggiorna EXPORT</h2></summary>
+      <summary><h2>3. Crea o aggiorna gli export</h2></summary>
       <div class="section-body">
-      <p class="hint">La lingua principale diventa il MASTER. Per aggiornare le altre lingue, seleziona il MASTER in EXPORT e modifica i suoi testi in Figma.</p>
+      <p class="hint">La lingua principale diventa il MASTER. Per aggiornare le altre lingue, seleziona il MASTER e modifica i suoi testi in Figma.</p>
+      <div class="section-options">
+        <fieldset class="section-mode-options">
+          <legend>Dove creare gli export</legend>
+          <label class="section-choice">
+            <input type="radio" name="page-mode" value="export" checked>
+            <span><strong>Nella pagina EXPORT</strong><small>Se non esiste viene creata</small></span>
+          </label>
+          <label class="section-choice">
+            <input type="radio" name="page-mode" value="source">
+            <span><strong>Nella stessa pagina dei frame selezionati</strong><small>Gli export si affiancano a destra del contenuto della pagina</small></span>
+          </label>
+        </fieldset>
+      </div>
       <div class="section-options">
         <label class="inline"><input id="create-sections" type="checkbox"> Organizza gli export in section</label>
         <fieldset id="section-mode-options" class="section-mode-options" hidden>
@@ -118,11 +131,18 @@
             <input type="radio" name="section-mode" value="base">
             <span><strong>Varianti nella section della lingua base</strong><small>EN e EN_GB insieme in en/</small></span>
           </label>
+          <label class="section-choice">
+            <input type="radio" name="section-mode" value="custom">
+            <span><strong>Una sola section con nome personalizzato</strong><small>Tutte le lingue nella stessa section, una colonna per lingua</small></span>
+          </label>
+          <label id="section-name-row" class="section-name" hidden>Nome della section
+            <input id="section-name" type="text" placeholder="Es. Campagna Natale" autocomplete="off">
+          </label>
         </fieldset>
-        <p class="hint">I nomi delle section sono minuscoli e terminano con /.</p>
+        <p id="section-hint" class="hint">I nomi delle section per lingua sono minuscoli e terminano con /. Una section con lo stesso nome già presente nella pagina viene riusata.</p>
       </div>
       <div class="row actions">
-        <button id="generate" class="secondary" disabled>Crea / aggiorna EXPORT</button>
+        <button id="generate" class="secondary" disabled>Crea / aggiorna export</button>
         <span id="busy" class="hint" role="status"></span>
       </div>
       <div id="result" aria-live="polite"></div>

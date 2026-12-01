@@ -1,4 +1,4 @@
-import { DEFAULT_NAME_TEMPLATE, normalizeLanguage } from './core';
+import { DEFAULT_NAME_TEMPLATE, normalizeLanguage, type ExportPageMode } from './core';
 
 export type LanguageGroup = { code: string; name: string; countries: Array<{ code: string; name: string }> };
 
@@ -33,8 +33,12 @@ export const LANGUAGE_GROUPS: LanguageGroup[] = [
 
 export const DEFAULT_LANGUAGE_CODES = LANGUAGE_GROUPS.flatMap(group => [group.code, ...group.countries.map(country => `${group.code}_${country.code}`)]);
 
-export type LanguageSettings = { selected: string[]; primary: string; extra: string[]; columnOrder: string[]; nameTemplate: string; numberStart: number };
-export const DEFAULT_LANGUAGE_SETTINGS: LanguageSettings = { selected: ['EN'], primary: 'EN', extra: [], columnOrder: [], nameTemplate: DEFAULT_NAME_TEMPLATE, numberStart: 1 };
+export type LanguageSettings = {
+  selected: string[]; primary: string; extra: string[]; columnOrder: string[]; nameTemplate: string; numberStart: number;
+  // Pagina in cui creare gli export: si ricorda tra una sessione e l'altra.
+  exportPage: ExportPageMode;
+};
+export const DEFAULT_LANGUAGE_SETTINGS: LanguageSettings = { selected: ['EN'], primary: 'EN', extra: [], columnOrder: [], nameTemplate: DEFAULT_NAME_TEMPLATE, numberStart: 1, exportPage: 'export' };
 
 function validCodes(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -65,7 +69,8 @@ export function readLanguageSettings(value: unknown): LanguageSettings {
   }
   return { selected, primary, extra: extra.filter(code => !DEFAULT_LANGUAGE_CODES.includes(code)), columnOrder: validCodes(record.columnOrder),
     nameTemplate: typeof record.nameTemplate === 'string' && record.nameTemplate.trim() ? record.nameTemplate : DEFAULT_NAME_TEMPLATE,
-    numberStart: Number.isInteger(record.numberStart) && (record.numberStart as number) >= 0 ? record.numberStart as number : 1 };
+    numberStart: Number.isInteger(record.numberStart) && (record.numberStart as number) >= 0 ? record.numberStart as number : 1,
+    exportPage: record.exportPage === 'source' ? 'source' : 'export' };
 }
 
 // Codes listed in the saved column order come first, in that order; the rest

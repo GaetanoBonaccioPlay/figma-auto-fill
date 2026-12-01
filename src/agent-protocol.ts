@@ -1,3 +1,5 @@
+import type { ExportPageMode, ExportSectionMode } from './core';
+
 // Messaggi scambiati sul bridge locale tra server MCP, UI del plugin e codice Figma.
 // Server ⇄ UI viaggiano su WebSocket (JSON); UI ⇄ codice Figma su postMessage.
 
@@ -10,7 +12,10 @@ export type AgentCommandName = 'snapshot' | 'plan' | 'generate' | 'ui-state' | '
 export type UiState = {
   naming: { template: string; start: number; date: string };
   baseNames: Record<string, string>;
-  sectionMode: 'none' | 'locale' | 'base';
+  sectionMode: ExportSectionMode;
+  // Presenti dai plugin che conoscono la section unica e la scelta della pagina.
+  sectionName?: string;
+  pageMode?: ExportPageMode;
   targets: string[];
   primary: string;
 };

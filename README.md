@@ -1,6 +1,6 @@
 # Figma Auto Fill
 
-Plugin per Figma Design che crea le varianti linguistiche di uno o più frame a partire da una tabella di traduzioni, compilata nel plugin o in Excel, e le raccoglie nella pagina `EXPORT` con la formattazione del modello. Il frame sorgente resta intatto. In modo facoltativo un agente AI può guidare il lavoro a partire da un Excel cliente. Nell'uso manuale l'Excel viene letto dentro il plugin e non viene inviato in rete.
+Plugin per Figma Design che crea le varianti linguistiche di uno o più frame a partire da una tabella di traduzioni, compilata nel plugin o in Excel, e le raccoglie nella pagina `EXPORT`, o se preferisci nella stessa pagina dei frame, con la formattazione del modello. Il frame sorgente resta intatto. In modo facoltativo un agente AI può guidare il lavoro a partire da un Excel cliente. Nell'uso manuale l'Excel viene letto dentro il plugin e non viene inviato in rete.
 
 ![La finestra del plugin con il foglio delle traduzioni](docs/screenshots/00-panoramica.png)
 
@@ -59,7 +59,8 @@ Dopo modifiche al codice, esegui di nuovo `npm run build` e riavvia il plugin. I
 - **Import ed export `.xlsx`:** puoi tradurre nel plugin, in Excel o alternando i due.
 - **Fallback controllati:** una cella vuota eredita il testo da una lingua definita e viene evidenziata.
 - **Grassetto, corsivo, sottolineato e barrato:** tag `<b>`, `<i>`, `<u>`, `<s>` nelle celle, conservati anche dall'incolla HTML.
-- **Organizzazione in section:** export raggruppati per lingua o per lingua base.
+- **Pagina di destinazione:** export nella pagina `EXPORT` oppure nella stessa pagina dei frame selezionati.
+- **Organizzazione in section:** export raggruppati per lingua, per lingua base o in un'unica section con il nome che scegli.
 - **MASTER e versioni:** riapri una serie già generata, sostituiscila o crea una nuova versione `_v2`, `_v3`.
 - **Preferenze salvate:** lingue, modello del nome e ordine delle colonne restano tra un avvio e l'altro.
 
@@ -122,20 +123,21 @@ La colonna della lingua base viene aggiunta automaticamente ai locals e all'Exce
 
 ![Sezione 3 con la scelta di come raggruppare gli export in section](docs/screenshots/04-export.png)
 
-I frame creati sono modificabili e si trovano nella pagina `EXPORT`. Le colonne delle lingue sono allineate e distanziate in base al frame più largo.
+I frame creati sono modificabili. In **Dove creare gli export** scegli tra la pagina `EXPORT` (creata se non esiste) e **la stessa pagina dei frame selezionati**: in questo caso gli export si affiancano a destra del contenuto della pagina, allineati in alto, e i livelli del designer non vengono riordinati. La scelta si ricorda alla riapertura del plugin. Le colonne delle lingue sono allineate e distanziate in base al frame più largo.
 
-Con **Organizza gli export in section** scegli tra **una section per ogni lingua o variante** (`en/`, `en_gb/`) e **varianti nella section della lingua base** (`en/` contiene EN ed EN_GB). Le section hanno nomi minuscoli con `/` finale, vengono riutilizzate nelle generazioni successive e si allargano per contenere le varianti aggiunte.
+Con **Organizza gli export in section** scegli tra **una section per ogni lingua o variante** (`en/`, `en_gb/`), **varianti nella section della lingua base** (`en/` contiene EN ed EN_GB) e **una sola section con nome personalizzato**, che contiene tutte le lingue in colonne (una riga per frame). Le section per lingua hanno nomi minuscoli con `/` finale. Tutte vengono riutilizzate nelle generazioni successive se nella pagina ne esiste già una con lo stesso nome, e si allargano per contenere le varianti aggiunte. Le section create dal plugin hanno il fill `#444444`; quelle già presenti e riusate mantengono il loro colore. Nella pagina dei frame una section omonima che contiene i frame sorgente non viene usata: il plugin chiede un altro nome.
 
 ### MASTER, sostituzione e versioni
 
 ![Dialogo che propone di sostituire gli export esistenti o creare una nuova versione](docs/screenshots/05-sostituisci-o-versione.png)
 
-Il frame della lingua principale in `EXPORT` è marcato come **MASTER**. Per rieditare una serie già generata, seleziona il frame sorgente oppure modifica e seleziona il MASTER in Figma, poi premi **Genera locales**.
+Il frame della lingua principale tra gli export è marcato come **MASTER**. Per rieditare una serie già generata, seleziona il frame sorgente oppure modifica e seleziona il MASTER in Figma, poi premi **Genera locales**.
 
 - Dal sorgente l'anteprima recupera i testi dell'ultima versione esportata; dal MASTER quelli delle varianti collegate al suo gruppo. La ricerca comprende i frame dentro le section.
 - Le righe con testi tradotti vengono attivate, e le correzioni non vuote già fatte nell'anteprima restano prioritarie.
 - Se esistono già export creati dal plugin con gli stessi nomi, anche dentro una section, un dialogo permette di sostituirli oppure di creare una nuova versione. Il suffisso `_v2`, `_v3` è lo stesso per tutte le lingue del gruppo, e il gruppo precedente viene conservato.
 - Se attivi le section su un export precedente, il MASTER viene spostato nella section appropriata.
+- Riselezionando il sorgente o il MASTER il plugin ripropone pagina e section (compreso il nome personalizzato) con cui è nato l'export. Un MASTER creato nella pagina dei frame si aggiorna in quella pagina, non in `EXPORT`.
 - Quando il modello selezionato è un MASTER, i testi della lingua principale nell'anteprima sono di sola lettura.
 
 ## Come si usa
@@ -144,7 +146,7 @@ Le tre sezioni numerate del plugin seguono il flusso di lavoro e si aprono e chi
 
 1. **Frame e lingue.** Seleziona uno o più frame o section in Figma; una section include i frame al suo interno nell'ordine dei layer, comprese le section dei MASTER in `EXPORT`. Scegli il modello del nome e le lingue, poi premi **Genera locales**.
 2. **Anteprima traduzioni.** Attiva le righe e inserisci o correggi i testi, oppure lavora in Excel e reimporta il file.
-3. **Crea o aggiorna EXPORT.** Se vuoi, attiva le section, poi premi **Crea / aggiorna EXPORT**.
+3. **Crea o aggiorna gli export.** Scegli la pagina (`EXPORT` o quella dei frame) e, se vuoi, le section, poi premi **Crea / aggiorna export**.
 
 Prima di iniziare, dai nomi univoci ai livelli di testo da tradurre, per esempio `headline` e `cta`: diventano le chiavi del foglio.
 
@@ -181,7 +183,7 @@ Il collegamento vale solo per il plugin importato da manifest (modalità svilupp
 | 2. Brand (facoltativo) | Confronta il **Modello Excel** con quelli dei profili e propone il Brand a cui somiglia, chiedendo conferma. Con più candidati ti fa scegliere; se nel plugin hai selezionato un altro profilo te lo fa notare e chiede quale usare; se l'Excel è nuovo si lavora senza Brand. Le differenze con il profilo sono solo informative: vale l'Excel. Il plugin non ha profili già pronti: per essere riconosciuto, un Brand deve essere tra i tuoi profili (importato da un file `.brand.json` o salvato a fine sessione, passo 8) | `analyze_client_excel`, `get_brand_profile`, `clear_brand`, `list_brand_profiles` |
 | 3. Selezione | Legge i frame selezionati e i livelli di testo visibili | `bridge_status`, `get_selection` |
 | 4. Abbinamento | La **Colonna sorgente** si sceglie dai dati: è quella i cui testi coincidono con i livelli Figma, anche se il profilo dice un'altra lingua (te lo segnala). Testi identici (ignorando spazi, maiuscole, punteggiatura finale e tag) sono abbinati da soli. Il resto compare in un unico riepilogo: i **simili** (soglia 0,8), gli **ambigui**, i **Livelli orfani** e le **Celle multi-livello**. Un abbinamento è ambiguo quando lo stesso testo, o un testo simile, compare in più righe con traduzioni diverse (per esempio la stessa CTA in due blocchi): l'agente ti mostra le traduzioni di ogni riga, scegli tu, e finché non scegli gli export non vengono creati. Se le righe hanno le stesse traduzioni vale la più completa, senza domande. Se tra gli orfani ci sono livelli di contorno (`To:`, `Reply to:`, data, logo), l'agente ti propone di **escluderli** e li ricorda nel Profilo brand (o nella sessione se non c'è Brand). Solo a questo punto l'agente ti propone le lingue: quelle con almeno una traduzione nelle righe usate dai frame. Una colonna compilata solo in righe fuori dalla selezione (per esempio un disclaimer tradotto in più lingue) non viene proposta | `match_selection`, `exclude_layers`, `confirm_matches` |
-| 5. Generazione | Prima di esportare l'agente ti chiede il suffisso (**Lang**: `hero_EN`, oppure **Lang-Country**: `hero_EN_GB`) e se mettere gli export in section (divise per country `en_gb/`, divise per lang `en/`, oppure no), mostrando i nomi d'esempio. Con Lang il paese resta solo dove la stessa lingua ha più varianti (EN_GB ed EN_US insieme). Poi il plugin crea gli export come nel flusso manuale; se esistono già export con gli stessi nomi l'agente ti chiede se sostituire o creare `_v2`, `_v3` | `generate_exports` |
+| 5. Generazione | Prima di esportare l'agente ti chiede il suffisso (**Lang**: `hero_EN`, oppure **Lang-Country**: `hero_EN_GB`) se mettere gli export in section (divise per country `en_gb/`, divise per lang `en/`, una sola section con il nome che scegli, oppure no) e se crearli nella pagina `EXPORT` o nella stessa pagina dei frame, mostrando i nomi d'esempio. Con Lang il paese resta solo dove la stessa lingua ha più varianti (EN_GB ed EN_US insieme). Poi il plugin crea gli export come nel flusso manuale; se esistono già export con gli stessi nomi l'agente ti chiede se sostituire o creare `_v2`, `_v3` | `generate_exports` |
 | 6. Excel aggiornato | Solo con un Excel sul Mac: scrive `<nome>_updated.xlsx` con le sole righe usate dai frame | `write_updated_excel` |
 | 7. Traduzione AI | Solo se la chiedi: traduce le celle vuote rispettando il glossario | `list_empty_cells`, `save_ai_translations` |
 | 8. Reference | Senza Brand ti chiede se salvare l'Excel come nuovo profilo personale per riconoscerlo la volta dopo; con un Brand elenca le novità (Modello Excel, lingue, impostazioni usate diverse) e chiede se ricordarle. Senza il tuo sì nulla cambia | `pending_profile_updates`, `apply_profile_updates` |
@@ -220,7 +222,7 @@ Il server ascolta solo su `127.0.0.1` e rifiuta le connessioni con l'origine di 
 - Le celle supportano `<b>`, `<i>`, `<u>` e `<s>`, anche annidati dove Figma può rappresentare la combinazione. Per scrivere un carattere `<` letterale usa `&lt;`; per `&` usa `&amp;`.
 - La formattazione di base del livello viene conservata. I font e le varianti grassetto/corsivo devono essere disponibili in Figma. Differenze di famiglia, dimensione o colore *dentro lo stesso livello* non sono supportate per le righe attive.
 - Il plugin non ridimensiona il testo. Un testo molto più lungo del modello genera un avviso di possibile overflow; controlla visivamente i frame risultanti.
-- La pagina `EXPORT` viene riutilizzata. Se il file ha raggiunto il limite di pagine del piano Figma, la creazione iniziale di `EXPORT` non sarà possibile.
+- La pagina `EXPORT` viene riutilizzata. Una section con nome personalizzato vale per la campagna: a fine sessione l'agente non propone di salvarla nel Profilo brand. Se il file ha raggiunto il limite di pagine del piano Figma, la creazione iniziale di `EXPORT` non sarà possibile.
 - I file PNG/JPG non vengono esportati automaticamente.
 
 ## Sviluppo

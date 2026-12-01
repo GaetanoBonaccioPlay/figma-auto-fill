@@ -1,6 +1,7 @@
 import {
   DEFAULT_NAME_TEMPLATE, NAME_TOKENS, frameLabel, namingErrors, normalizeLanguage, parseMarkup, renderOutputName, validateRows,
-  resolveValue, orderRowsByFrames, rowsFromFrames, type FrameInfo, type NameContext, type NamingOptions, type TranslationRow
+  resolveValue, orderRowsByFrames, rowsFromFrames, type ExportPageMode, type ExportSectionMode, type FrameInfo, type NameContext,
+  type NamingOptions, type TranslationRow
 } from './core';
 import { DEFAULT_LANGUAGE_CODES, DEFAULT_LANGUAGE_SETTINGS, LANGUAGE_GROUPS, moveColumn, orderColumns, readLanguageSettings } from './language-catalog';
 import { readWorkbook, writeWorkbook } from './workbook';
@@ -8,11 +9,11 @@ import { fromTsv, toTsv, gridRange, pasteGrid, type GridPoint } from './grid';
 import { richClipboardCells, richClipboardText } from './rich-text';
 import { startAgentBridge } from './agent-bridge';
 import { ProfilesController, prefillFrom, type ImportChoice, type Prefill } from './profiles-ui';
-import type { ImportResult, ProfilesState, SectionMode } from './profiles';
+import type { ImportResult, ProfilesState } from './profiles';
 
 type SelectionMessage = { kind: 'selection'; frames: FrameInfo[] };
 type LocalsSourceMessage = { kind: 'locals-source'; frames: FrameInfo[] };
-type DoneMessage = { kind: 'done'; names: string[]; warnings: string[] };
+type DoneMessage = { kind: 'done'; names: string[]; warnings: string[]; page?: string };
 type ErrorMessage = { kind: 'error'; message: string };
 type Replacement = { id: string; name: string; language: string; master: string };
 type PlanMessage = { kind: 'generation-plan'; replacements: Replacement[]; selections: Array<{ frame: string; language: string; action: 'master' | 'replace' | 'create' }> };
@@ -22,7 +23,7 @@ type GenerateRequest = {
   kind: 'generate'; frameIds: string[]; rows: TranslationRow[]; targets: string[];
   primary: string; baseNames: Record<string, string>; naming: NamingOptions;
   collisionMode: 'replace' | 'version'; confirmedReplacementIds: string[];
-  sectionMode: 'none' | 'locale' | 'base';
+  sectionMode: ExportSectionMode; sectionName: string; pageMode: ExportPageMode;
 };
 
 const element = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -40,6 +41,8 @@ const state = {
   baseNames: new Map<string, string>(),
   sourceLanguages: new Map<string, string>(),
   importedName: '',
+  // Pagina scelta dal designer per i nuovi export; un MASTER selezionato la sostituisce solo finché resta selezionato.
+  exportPage: 'export' as ExportPageMode,
   busy: false,
   pendingRequest: null as GenerateRequest | null,
   pendingLocalsFrameIds: null as string[] | null,
@@ -184,7 +187,8 @@ function saveLanguageSettings(): void {
     selected: [...state.targets], primary: state.primary,
     extra: state.languages.filter(code => !DEFAULT_LANGUAGE_CODES.includes(code)),
     columnOrder: state.columnOrder,
-    nameTemplate: state.nameTemplate, numberStart: state.numberStart
+    nameTemplate: state.nameTemplate, numberStart: state.numberStart,
+    exportPage: state.exportPage
   } });
 }
 
@@ -830,6 +834,7 @@ function diagnostics(): string[] {
   if (!state.targets.size) errors.push('Seleziona almeno una lingua');
   if (state.frames.length && state.frames.every(frame => frame.managedRole === 'master') && [...state.targets].every(code => code === state.primary)) errors.push('Seleziona una lingua da creare o aggiornare oltre al MASTER');
   if (!state.rows.length) errors.push('Genera locales o importa un file Excel');
+  if (sectionMode() === 'custom' && !sectionName()) errors.push('Indica il nome della section');
   for (const frame of state.frames) {
     if (frame.managedRole === 'locale') errors.push(`${frame.name}: seleziona il MASTER per rieditare`);
     if (frame.managedRole === 'master' && frameSource(frame) !== state.primary) errors.push(`${frame.name}: la lingua principale del MASTER è ${frame.sourceLanguage}`);
@@ -975,7 +980,16 @@ element<HTMLInputElement>('number-start').addEventListener('input', event => {
 });
 element<HTMLInputElement>('create-sections').addEventListener('change', () => {
   element('section-mode-options').hidden = !element<HTMLInputElement>('create-sections').checked;
+  renderSectionName();
+  renderValidation();
 });
+for (const radio of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="section-mode"]'))) {
+  radio.addEventListener('change', () => { renderSectionName(); renderValidation(); });
+}
+element<HTMLInputElement>('section-name').addEventListener('input', () => renderValidation());
+for (const radio of Array.from(document.querySelectorAll<HTMLInputElement>('input[name="page-mode"]'))) {
+  radio.addEventListener('change', () => { state.exportPage = pageMode(); saveLanguageSettings(); });
+}
 element('generate').addEventListener('click', () => {
   const errors = diagnostics();
   if (errors.length) { renderValidation(); return; }
@@ -991,16 +1005,16 @@ element('generate').addEventListener('click', () => {
     primary: state.primary,
     baseNames: Object.fromEntries(state.baseNames),
     naming: naming(),
-    sectionMode: element<HTMLInputElement>('create-sections').checked
-      ? document.querySelector<HTMLInputElement>('input[name="section-mode"]:checked')?.value as 'locale' | 'base' ?? 'locale'
-      : 'none',
+    sectionMode: sectionMode(),
+    sectionName: sectionName(),
+    pageMode: pageMode(),
     collisionMode: 'version',
     confirmedReplacementIds: []
   };
   send({
     kind: 'inspect', frameIds: state.pendingRequest.frameIds, targets: state.pendingRequest.targets,
     primary: state.pendingRequest.primary, baseNames: state.pendingRequest.baseNames,
-    naming: state.pendingRequest.naming
+    naming: state.pendingRequest.naming, pageMode: state.pendingRequest.pageMode
   });
 });
 
@@ -1041,13 +1055,38 @@ element('confirm-version').addEventListener('click', () => {
 
 // ---------- Profilo brand ----------
 
-function setSectionMode(mode: SectionMode): void {
+function sectionMode(): ExportSectionMode {
+  if (!element<HTMLInputElement>('create-sections').checked) return 'none';
+  return document.querySelector<HTMLInputElement>('input[name="section-mode"]:checked')?.value as ExportSectionMode ?? 'locale';
+}
+
+function sectionName(): string {
+  return sectionMode() === 'custom' ? element<HTMLInputElement>('section-name').value.trim() : '';
+}
+
+function pageMode(): ExportPageMode {
+  return document.querySelector<HTMLInputElement>('input[name="page-mode"]:checked')?.value === 'source' ? 'source' : 'export';
+}
+
+function renderSectionName(): void {
+  element('section-name-row').hidden = sectionMode() !== 'custom';
+}
+
+// name serve solo per la section unica: un profilo (che non la conosce) lascia com'è il nome già scritto.
+function setSectionMode(mode: ExportSectionMode, name?: string): void {
   element<HTMLInputElement>('create-sections').checked = mode !== 'none';
   element('section-mode-options').hidden = mode === 'none';
   if (mode !== 'none') {
     const choice = document.querySelector<HTMLInputElement>(`input[name="section-mode"][value="${mode}"]`);
     if (choice) choice.checked = true;
   }
+  if (name !== undefined) element<HTMLInputElement>('section-name').value = name;
+  renderSectionName();
+}
+
+function setPageMode(mode: ExportPageMode): void {
+  const choice = document.querySelector<HTMLInputElement>(`input[name="page-mode"][value="${mode}"]`);
+  if (choice) choice.checked = true;
 }
 
 // Selezionare un profilo precompila le impostazioni; restano modificabili. Il MASTER selezionato decide la lingua principale.
@@ -1203,16 +1242,11 @@ function acceptSelection(frames: FrameInfo[]): void {
   state.gridSelection = null;
   const master = frames.find(frame => frame.managedRole === 'master');
   if (master) state.primary = master.sourceLanguage;
-  const savedSectionMode = frames.find(frame => frame.exportSectionMode && frame.exportSectionMode !== 'none')?.exportSectionMode
-    ?? frames.find(frame => frame.exportSectionMode)?.exportSectionMode;
-  if (savedSectionMode) {
-    element<HTMLInputElement>('create-sections').checked = savedSectionMode !== 'none';
-    element('section-mode-options').hidden = savedSectionMode === 'none';
-    if (savedSectionMode !== 'none') {
-      const choice = document.querySelector<HTMLInputElement>(`input[name="section-mode"][value="${savedSectionMode}"]`);
-      if (choice) choice.checked = true;
-    }
-  }
+  // Riesportando si ripropongono section e pagina con cui sono nati gli export.
+  const saved = frames.find(frame => frame.exportSectionMode && frame.exportSectionMode !== 'none')
+    ?? frames.find(frame => frame.exportSectionMode);
+  if (saved?.exportSectionMode) setSectionMode(saved.exportSectionMode, saved.exportSectionName);
+  setPageMode(saved?.exportPageMode ?? state.exportPage);
   for (const frame of frames) {
     if (!state.baseNames.has(frame.id)) state.baseNames.set(frame.id, frame.baseName);
   }
@@ -1237,6 +1271,8 @@ onmessage = (event: MessageEvent<{ pluginMessage: PluginMessage }>) => {
     state.numberStart = settings.numberStart;
     element<HTMLInputElement>('name-template').value = settings.nameTemplate;
     element<HTMLInputElement>('number-start').value = String(settings.numberStart);
+    state.exportPage = settings.exportPage;
+    if (!state.frames.some(frame => frame.exportPageMode)) setPageMode(settings.exportPage);
     renderNamePreviews();
     state.openGroup = null;
     state.settingsLoaded = true;
@@ -1280,7 +1316,7 @@ onmessage = (event: MessageEvent<{ pluginMessage: PluginMessage }>) => {
     state.pendingRequest = null;
     element('busy').textContent = '';
     element('result').className = 'success';
-    element('result').textContent = `${message.names.length} frame creati in EXPORT.${message.warnings.length ? `\n\nAvvisi:\n${message.warnings.join('\n')}` : ''}`;
+    element('result').textContent = `${message.names.length} frame creati nella pagina ${message.page ?? 'EXPORT'}.${message.warnings.length ? `\n\nAvvisi:\n${message.warnings.join('\n')}` : ''}`;
     renderValidation();
   } else if (message.kind === 'error') {
     state.pendingLocalsFrameIds = null;
@@ -1308,9 +1344,9 @@ startAgentBridge((connected, status) => {
 }, () => ({
   naming: naming(),
   baseNames: Object.fromEntries(state.baseNames),
-  sectionMode: element<HTMLInputElement>('create-sections').checked
-    ? document.querySelector<HTMLInputElement>('input[name="section-mode"]:checked')?.value as 'locale' | 'base' ?? 'locale'
-    : 'none',
+  sectionMode: sectionMode(),
+  sectionName: sectionName(),
+  pageMode: pageMode(),
   targets: [...state.targets],
   primary: state.primary
 }));
