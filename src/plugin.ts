@@ -170,7 +170,7 @@ function selectedFrames(): FrameNode[] {
     if (node.type === 'FRAME' || node.type === 'SECTION') collect(node);
   }
   const frames = [...byId.values()];
-  const points = new Map(frames.map(frame => [frame.id, canvasPoint(frame)]));
+  const boxes = new Map(frames.map(frame => [frame.id, canvasBox(frame)]));
   const path = (node: FrameNode): number[] => {
     const indices: number[] = [];
     let current: SceneNode = node;
@@ -183,25 +183,37 @@ function selectedFrames(): FrameNode[] {
     return indices;
   };
   const paths = new Map(frames.map(frame => [frame.id, path(frame)]));
-  // Ordine del canvas: dall'alto in basso (una y negativa sta sopra una positiva), poi da sinistra a destra;
-  // a parità di posizione vale l'ordine dei layer.
-  return frames.sort((a, b) => {
-    const pa = points.get(a.id)!;
-    const pb = points.get(b.id)!;
-    if (pa.y !== pb.y) return pa.y - pb.y;
-    if (pa.x !== pb.x) return pa.x - pb.x;
+  const byLayers = (a: FrameNode, b: FrameNode): number => {
     const left = paths.get(a.id)!;
     const right = paths.get(b.id)!;
     for (let index = 0; index < Math.min(left.length, right.length); index++) {
       if (left[index] !== right[index]) return right[index] - left[index];
     }
     return right.length - left.length;
-  });
+  };
+  // Ordine del canvas: righe dall'alto in basso (una y negativa sta sopra una positiva), ogni riga da sinistra a destra.
+  // Frame affiancati ma non allineati in alto (banner di altezze diverse allineati in basso o al centro) stanno nella
+  // stessa riga se si sovrappongono in verticale; a parità di posizione vale l'ordine dei layer.
+  const byTop = frames.sort((a, b) => boxes.get(a.id)!.y - boxes.get(b.id)!.y || boxes.get(a.id)!.x - boxes.get(b.id)!.x || byLayers(a, b));
+  const rows: FrameNode[][] = [];
+  let rowBottom = -Infinity;
+  for (const frame of byTop) {
+    const box = boxes.get(frame.id)!;
+    if (rows.length && box.y < rowBottom) rows[rows.length - 1].push(frame);
+    else { rows.push([frame]); rowBottom = box.y + box.height; }
+  }
+  return rows.flatMap(row => row.sort((a, b) => boxes.get(a.id)!.x - boxes.get(b.id)!.x || boxes.get(a.id)!.y - boxes.get(b.id)!.y || byLayers(a, b)));
 }
 
-// Posizione sul canvas: x e y di un frame dentro una section sono relative alla section.
+// Ingombro sul canvas: x e y di un frame dentro una section sono relative alla section.
+// absoluteBoundingBox vale anche per i frame ruotati; senza (test) si sommano le posizioni dei contenitori.
+function canvasBox(node: SceneNode): { x: number; y: number; width: number; height: number } {
+  if ('absoluteBoundingBox' in node && node.absoluteBoundingBox) return node.absoluteBoundingBox;
+  const { x, y } = canvasPoint(node);
+  return { x, y, width: node.width, height: node.height };
+}
+
 function canvasPoint(node: SceneNode): { x: number; y: number } {
-  if ('absoluteTransform' in node && node.absoluteTransform) return { x: node.absoluteTransform[0][2], y: node.absoluteTransform[1][2] };
   let x = node.x;
   let y = node.y;
   for (let parent = node.parent; parent && parent.type !== 'PAGE' && parent.type !== 'DOCUMENT'; parent = parent.parent) {
@@ -429,10 +441,16 @@ function applyUpdate(node: TextNode, update: PreparedUpdate): void {
   }
 }
 
-function selectedForRequest(frameIds: string[]): FrameNode[] {
+// ordered: l'ordine deve essere quello dell'anteprima. Spostare un frame non avvisa la UI, ma cambia l'ordine del canvas:
+// le righe dei frame con lo stesso nome ("Banner (1)", "Banner (2)") finirebbero sul frame sbagliato.
+function selectedForRequest(frameIds: string[], ordered = true): FrameNode[] {
   const frames = selectedFrames();
   const selectedIds = frames.map(frame => frame.id).sort().join('|');
   if (selectedIds !== [...frameIds].sort().join('|')) throw new Error('La selezione Figma è cambiata: ripeti l’anteprima prima di generare');
+  if (ordered && frames.map(frame => frame.id).join('|') !== frameIds.join('|')) {
+    void sendSelection();
+    throw new Error('I frame sono stati spostati e il loro ordine sul canvas è cambiato: ripeti Genera locales (per l’agente: get_selection e match_selection) prima di generare');
+  }
   if (!frames.length) throw new Error('Seleziona almeno un frame');
   if (frames.some(frame => managedRole(frame) === 'locale')) throw new Error('Per rieditare seleziona il frame MASTER');
   return frames;
@@ -992,9 +1010,9 @@ figma.ui.onmessage = async (message: GenerateRequest | InspectRequest | SaveLang
       settingsWrite = settingsWrite.catch(() => {}).then(() => figma.clientStorage.setAsync(LANGUAGE_SETTINGS_KEY, settings));
       await settingsWrite;
     } else if (message.kind === 'read-locals') {
-      const frames = selectedForRequest(message.frameIds);
+      const frames = selectedForRequest(message.frameIds, false);
       const snapshot = await selectionSnapshotWithExports(frames);
-      selectedForRequest(message.frameIds);
+      selectedForRequest(message.frameIds, false);
       figma.ui.postMessage({ kind: 'locals-source', frames: snapshot });
     } else if (message.kind === 'inspect') {
       figma.ui.postMessage({ kind: 'generation-plan', ...await planFor(message) });

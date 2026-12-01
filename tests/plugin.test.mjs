@@ -166,7 +166,7 @@ test('una section sorgente include tutti i frame in ordine senza duplicare quell
   assert.equal(messages.at(-1).kind, 'locals-source');
   assert.equal(messages.at(-1).frames.length, 2);
   const input = request(sourceFrame.id);
-  input.frameIds = [sourceFrame.id, other.id];
+  input.frameIds = [other.id, sourceFrame.id];
   input.baseNames[other.id] = 'Altro frame';
   input.rows.push({ frame: other.name, key: 'headline', translate: true, values: { EN: 'Other', NL: '' } });
   await figma.ui.onmessage(input);
@@ -181,7 +181,7 @@ test('selezionando una section in EXPORT legge tutti i MASTER e conserva il marg
   figma.currentPage.appendChild(other);
   figma.currentPage.selection = [sourceFrame, other];
   const input = request(sourceFrame.id);
-  input.frameIds = [sourceFrame.id, other.id];
+  input.frameIds = [other.id, sourceFrame.id];
   input.baseNames[other.id] = '260717_Secondo';
   input.rows.push({ frame: other.name, key: 'headline', translate: true, values: { EN: 'Second', NL: '' } });
   input.sectionMode = 'locale';
@@ -232,7 +232,7 @@ test('colonne allineate sulla larghezza del frame più largo', async () => {
   figma.currentPage.appendChild(wide);
   figma.currentPage.selection = [sourceFrame, wide];
   const input = request(sourceFrame.id);
-  input.frameIds = [sourceFrame.id, wide.id];
+  input.frameIds = [wide.id, sourceFrame.id];
   input.targets = ['EN', 'NL', 'DE'];
   input.baseNames[wide.id] = '260717_Wide';
   input.rows.push({ frame: wide.name, key: 'headline', translate: true, values: { EN: 'Wide', NL: '', DE: '' } });
@@ -464,6 +464,42 @@ test('selezione ed export seguono il canvas: y più piccola (anche negativa) pri
   const exportPage = figma.root.children.find(node => node.name === 'EXPORT');
   const masters = exportPage.children.filter(node => node.getPluginData('autoFillRole') === 'master').sort((a, b) => a.y - b.y);
   assert.deepEqual(masters.map(node => node.name), ['260717_Nested_EN', '260717_Top_EN', '260717_Hero_EN', '260717_Right_EN']);
+});
+
+test('frame affiancati ma allineati in basso stanno nella stessa riga e vanno da sinistra a destra', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const page = figma.currentPage;
+  sourceFrame.x = 900; sourceFrame.y = 100; sourceFrame.height = 200; // a destra, più basso
+  const tall = sourceFrame.clone();
+  tall.name = 'Alto'; tall.x = 0; tall.y = 0; tall.height = 300; // a sinistra, parte più in alto
+  page.appendChild(tall);
+  const below = sourceFrame.clone();
+  below.name = 'Sotto'; below.x = 0; below.y = 500;
+  page.appendChild(below);
+  page.selection = [below, sourceFrame, tall];
+  await figma.ui.onmessage({ kind: 'ready' });
+  assert.deepEqual(Array.from(messages.at(-1).frames, frame => frame.name), ['Alto', sourceFrame.name, 'Sotto']);
+});
+
+test('frame spostati dopo l\'anteprima: niente traduzioni sul frame sbagliato, l\'anteprima si aggiorna', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const page = figma.currentPage;
+  const twin = sourceFrame.clone();
+  twin.y = 400;
+  page.appendChild(twin);
+  page.selection = [sourceFrame, twin];
+  await figma.ui.onmessage({ kind: 'ready' });
+  const ids = Array.from(messages.at(-1).frames, frame => frame.id);
+  assert.deepEqual(ids, [sourceFrame.id, twin.id]);
+  twin.y = -400; // ora il gemello sta sopra: "Hero (1)" indicherebbe l'altro frame
+  const rows = ['260717_Hero_NL (1)', '260717_Hero_NL (2)'].map((frame, index) =>
+    ({ frame, key: 'headline', translate: true, values: { EN: `Testo ${index + 1}`, NL: '' } }));
+  await figma.ui.onmessage({ ...request(sourceFrame.id), frameIds: ids, rows,
+    baseNames: { [sourceFrame.id]: 'A', [twin.id]: 'B' } });
+  assert.equal(messages.at(-1).kind === 'error' || messages.at(-2).kind === 'error', true);
+  assert.ok(messages.some(message => message.kind === 'error' && /spostati/.test(message.message)));
+  assert.equal(figma.root.children.some(node => node.name === 'EXPORT'), false);
+  assert.deepEqual(Array.from(messages.filter(message => message.kind === 'selection').at(-1).frames, frame => frame.id), [twin.id, sourceFrame.id]);
 });
 
 test('asset senza testi: copiato in ogni lingua solo se richiesto, altrimenti saltato', async () => {

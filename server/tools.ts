@@ -649,6 +649,15 @@ export function createMcpServer(deps: {
         throw new Error(`Abbinamenti ambigui da risolvere prima di generare (confirm_matches assign): ${unresolved.map(item => `${item.layer.frame} / ${item.layer.key} → righe ${item.rows.join(', ')}`).join('; ')}`);
       }
       const primary = excel.primary;
+      // Solo asset senza testi: le righe usate non dicono quali lingue servono, le sceglie il designer.
+      if (textless.length === frames.length && !languages) {
+        const uiTargets = (await deps.bridge.request<UiState>('ui-state').catch(() => null))?.targets ?? [];
+        return {
+          status: 'confirm-languages',
+          message: 'I frame selezionati non hanno testi, quindi le traduzioni non dicono quali lingue servono. Chiedi al designer in quali lingue copiarli, poi richiama generate_exports passando languages.',
+          pluginLanguages: uiTargets
+        };
+      }
       const targets = [...new Set([primary, ...(languages ?? languageNeeds().needed).map(normalizeLanguage)])];
       if (targets.length === 1) throw new Error('Nessuna traduzione nelle righe usate dai frame: controlla le colonne lingua o passa languages');
 
@@ -742,16 +751,7 @@ export function createMcpServer(deps: {
                 { value: 'source', label: 'Nella stessa pagina dei frame selezionati', note: 'Gli export si affiancano a destra del contenuto della pagina' }
               ].map(option => ({ ...option, recommended: option.value === suggestedPage || undefined }))
             }] : []),
-            ...(missingTextless ? [{
-              param: 'translate_textless',
-              question: 'Questi frame non hanno testi (asset solo immagine): quali vuoi copiare in ogni lingua per sostituire poi l\'immagine?',
-              multiSelect: true,
-              note: 'Quelli non scelti non vengono esportati. Passa i nomi scelti, oppure [] per nessuno.',
-              options: textless.map(frame => ({
-                value: frameLabel(frame), label: frameLabel(frame),
-                recommended: ui?.translateTextless?.includes(frame.id) || undefined
-              }))
-            }] : [])
+            ...(missingTextless ? [textlessQuestion(textless, ui?.translateTextless ?? [])] : [])
           ]
         };
       }
@@ -1041,6 +1041,37 @@ function profileDifferences(profile: BrandProfile, model?: ExcelModel | null, ex
   }
   for (const code of excelLanguages ?? []) if (!knownLanguage(profile, code)) notes.push(`nuova lingua ${code}`);
   return notes;
+}
+
+// AskUserQuestion ha al massimo 4 opzioni: fino a 3 asset si sceglie quali (più "Nessuno"), oltre si sceglie tra tutti e nessuno
+// e chi ne vuole solo alcuni li scrive nella risposta libera. value è quello da passare in translate_textless.
+function textlessQuestion(textless: FrameInfo[], active: string[]) {
+  const names = textless.map(frame => frameLabel(frame));
+  const none = { value: [] as string[], label: 'Nessuno', note: 'Non vengono esportati' };
+  if (textless.length <= 3) {
+    return {
+      param: 'translate_textless',
+      question: 'Questi frame non hanno testi (asset solo immagine): quali vuoi copiare in ogni lingua per sostituire poi l\'immagine?',
+      multiSelect: true,
+      note: 'Passa in translate_textless i nomi scelti; "Nessuno" (o nessuna scelta) = []. Quelli non scelti non vengono esportati.',
+      options: [
+        ...textless.map(frame => ({ value: [frameLabel(frame)], label: frameLabel(frame), recommended: active.includes(frame.id) || undefined })),
+        none
+      ]
+    };
+  }
+  const allActive = textless.every(frame => active.includes(frame.id));
+  return {
+    param: 'translate_textless',
+    question: `${textless.length} frame non hanno testi (asset solo immagine): vuoi copiarli in ogni lingua per sostituire poi l'immagine?`,
+    multiSelect: false,
+    frames: names,
+    note: 'Elenca i frame nella domanda. Per sceglierne solo alcuni il designer li scrive nella risposta libera: passa quei nomi in translate_textless.',
+    options: [
+      { value: names, label: `Sì, tutti (${textless.length})`, recommended: allActive || undefined },
+      { ...none, recommended: allActive ? undefined : true }
+    ]
+  };
 }
 
 type UsedSettings = { naming: { template: string; start: number }; sections: SectionMode | null; languages: string[] };

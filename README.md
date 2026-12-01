@@ -35,9 +35,17 @@ Se l'intestazione dice **Agente in uso da un altro plugin**, il plugin è aperto
 
 **Aggiornare:** scarica la nuova release, sostituisci la cartella del plugin con quella nuova e fai di nuovo doppio clic sul file `.mcpb`. Aggiorna sempre tutti e due insieme: un server di una versione precedente non riesce a collegarsi se è già attivo quello nuovo.
 
+#### Novità della 1.0.8
+
+Correzioni alla 1.0.7, consigliato aggiornare:
+
+- **Frame spostati dopo l'anteprima.** Se dopo **Genera locales** sposti i frame e il loro ordine sul canvas cambia, il plugin non genera più: aggiorna l'elenco e ti chiede di ripetere **Genera locales**. Prima, con frame dallo stesso nome (`Banner (1)`, `Banner (2)`), i testi potevano finire sul frame sbagliato senza avvisi.
+- **Righe del canvas.** Frame affiancati ma non allineati in alto (per esempio banner di altezze diverse allineati in basso) ora contano come una sola riga e vanno da sinistra a destra. Prima bastava un pixel di differenza in altezza per cambiarne l'ordine.
+- **Modalità agente.** La domanda sugli asset senza testi ha anche l'opzione **Nessuno**; con più di tre asset chiede se copiarli tutti o nessuno, e quelli da scegliere uno a uno si scrivono nella risposta libera. Se selezioni solo immagini, l'agente ti chiede in quali lingue copiarle invece di fermarsi con un errore.
+
 #### Novità della 1.0.7
 
-- **Ordine come sul canvas.** Frame selezionati, righe del foglio traduzioni ed export seguono la posizione sul canvas: prima chi sta più in alto (una y negativa viene prima di una positiva), a parità di altezza da sinistra a destra. Prima contava l'ordine dei layer, che resta solo come spareggio tra frame nella stessa posizione. Anche la numerazione `{N↑}` / `{N↓}` segue il nuovo ordine.
+- **Ordine come sul canvas.** Frame selezionati, righe del foglio traduzioni ed export seguono la posizione sul canvas: prima chi sta più in alto (una y negativa viene prima di una positiva), nella stessa riga da sinistra a destra. Prima contava l'ordine dei layer, che resta solo come spareggio tra frame nella stessa posizione. Anche la numerazione `{N↑}` / `{N↓}` segue il nuovo ordine.
 - **Asset senza testi.** Se selezioni un frame senza livelli di testo (per esempio un banner fatto solo di immagini), la sua scheda mostra il flag **Nessun testo: crea una copia per ogni lingua**. Se lo attivi il plugin crea una copia per ogni lingua, e l'immagine la sostituisci tu; se resta spento (è la scelta predefinita) il frame non viene esportato. Prima questi frame venivano copiati sempre, senza chiedere. Un MASTER senza testi già esportato parte con il flag attivo.
 - **Modalità agente.** Se tra i frame ce ne sono senza testi, prima di generare l'agente ti chiede quali copiare in ogni lingua (scelta multipla, di base nessuno).
 
@@ -116,7 +124,7 @@ Le schede sono affiancate nell'ordine English, German, French, Spanish, Dutch, I
 
 ![Foglio di traduzione con intervallo selezionato e celle in fallback](docs/screenshots/03-anteprima.png)
 
-**Genera locales** crea un unico foglio con intestazioni fisse (`Traduci`, `Key` e lingue) e una riga di separazione per ogni frame, nell'ordine del canvas: dall'alto verso il basso (anche con y negative), poi da sinistra a destra. Le celle gialle sono quelle che useranno un fallback.
+**Genera locales** crea un unico foglio con intestazioni fisse (`Traduci`, `Key` e lingue) e una riga di separazione per ogni frame, nell'ordine del canvas: righe dall'alto verso il basso (anche con y negative), ogni riga da sinistra a destra. Frame affiancati che si sovrappongono in verticale stanno nella stessa riga anche se non sono allineati in alto. Le celle gialle sono quelle che useranno un fallback.
 
 - Attiva le righe una per una oppure con **Traduci tutto**. Ripremendo **Genera locales** le correzioni compatibili già inserite restano.
 - Seleziona più celle trascinando o con Maiusc+clic. Con ⌘/Ctrl+C e ⌘/Ctrl+V copi e incolli intervalli da un altro foglio: tabulazioni e ritorni a capo separano colonne e righe.

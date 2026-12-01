@@ -939,12 +939,15 @@ test('frame senza testi: l\'agente chiede quali asset copiare in ogni lingua, di
     assert.equal(selection.frames[0].textless, true);
     await env.call('match_selection');
     // senza testi non c'è una Colonna sorgente dai dati: le lingue si passano esplicitamente
+    const askLanguages = (await env.call('generate_exports', { page: 'export', section_mode: 'none' })).data;
+    assert.equal(askLanguages.status, 'confirm-languages', 'solo immagini: le lingue le sceglie il designer');
+    assert.deepEqual(askLanguages.pluginLanguages, ['IT', 'EN']);
     const settings = { languages: ['IT'], page: 'export', section_mode: 'none' };
     const ask = (await env.call('generate_exports', settings)).data;
     assert.equal(ask.status, 'confirm-settings');
     const question = ask.questions.find(item => item.param === 'translate_textless');
     assert.equal(question.multiSelect, true);
-    assert.deepEqual(question.options.map(option => [option.value, option.recommended]), [['Banner', true]], 'consigliato quello attivo nel plugin');
+    assert.deepEqual(question.options.map(option => [option.value, option.recommended]), [[['Banner'], true], [[], undefined]], 'consigliato quello attivo nel plugin, più "Nessuno"');
     assert.equal(state.generated, undefined, 'nessun export prima della risposta');
 
     const none = await env.call('generate_exports', { ...settings, translate_textless: [] });

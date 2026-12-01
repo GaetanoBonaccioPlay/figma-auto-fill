@@ -33,7 +33,7 @@ export function frameLabel(frame: FrameInfo): string {
 }
 
 // Frames may share a name (outputs differ through the name template), so rows
-// point to a per-selection label that numbers repeated names in layer order.
+// point to a per-selection label that numbers repeated names in canvas order.
 export function frameLabels(names: string[]): string[] {
   const counts = new Map<string, number>();
   for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
