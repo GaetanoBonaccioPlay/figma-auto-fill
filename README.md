@@ -35,6 +35,16 @@ Se l'intestazione dice **Agente in uso da un altro plugin**, il plugin è aperto
 
 **Aggiornare:** scarica la nuova release, sostituisci la cartella del plugin con quella nuova e fai di nuovo doppio clic sul file `.mcpb`. Aggiorna sempre tutti e due insieme: un server di una versione precedente non riesce a collegarsi se è già attivo quello nuovo.
 
+#### Novità della 1.0.6
+
+- **Dove creare gli export.** Nella sezione 3 del plugin scegli se creare gli export nella pagina `EXPORT` (come prima, è la scelta predefinita) oppure **nella stessa pagina dei frame selezionati**. In questo caso gli export si mettono a destra di tutto il contenuto della pagina, allineati in alto, e i tuoi livelli non vengono riordinati né toccati. Le generazioni successive si impilano sotto le precedenti. La scelta si ricorda alla riapertura del plugin.
+- **Section con nome personalizzato.** In **Organizza gli export in section** c'è una terza opzione, **Una sola section con nome personalizzato**: scrivi il nome (per esempio `Campagna Natale`) e tutte le lingue finiscono nella stessa section, una colonna per lingua e una riga per frame. Se nella pagina esiste già una section con quel nome viene riusata.
+- **Colore delle section.** Le section create dal plugin hanno il fill `#444444`. Quelle già esistenti mantengono il loro colore.
+- **Riedizione.** Riselezionando il sorgente o il MASTER il plugin ripropone la pagina e la section (anche il nome personalizzato) con cui era nato l'export. Un MASTER creato nella pagina dei frame si aggiorna lì.
+- **Modalità agente.** Prima di generare l'agente ti chiede anche dove creare gli export e, se scegli la section personalizzata, come chiamarla. Quando aggiorni un MASTER non chiede la pagina: usa quella del MASTER. Il nome della section personalizzata vale solo per la campagna e non viene proposto per il Profilo brand.
+
+Per avere tutto aggiorna insieme plugin e file `.mcpb`, come descritto sopra. Gli export creati con le versioni precedenti continuano a funzionare: restano in `EXPORT` e si aggiornano come prima.
+
 #### Aggiornare dalla 1.0.3 o precedenti
 
 - **Profili brand dei clienti.** Il plugin non contiene più profili già pronti: il repository è pubblico e non deve contenere i Brand dei clienti. Chiedi all'amministratore i file `.brand.json` dei Brand con cui lavori e caricali una volta sola da **Profilo brand → Importa**. Se su un vecchio profilo pronto avevi salvato qualcosa di tuo (livelli esclusi, abbinamenti, lingue), il plugin lo conserva da solo come Profilo personale con lo stesso nome, e non serve importarlo.
