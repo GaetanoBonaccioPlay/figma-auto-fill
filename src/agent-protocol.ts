@@ -16,6 +16,8 @@ export type UiState = {
   // Presenti dai plugin che conoscono la section unica e la scelta della pagina.
   sectionName?: string;
   pageMode?: ExportPageMode;
+  // Id dei frame senza testi che il designer ha scelto di copiare in ogni lingua.
+  translateTextless?: string[];
   targets: string[];
   primary: string;
 };

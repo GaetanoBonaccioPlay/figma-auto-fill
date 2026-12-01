@@ -368,6 +368,7 @@ export function validateRows(rows: TranslationRow[], frames: FrameInfo[], target
       catch (error) { errors.push((error as Error).message); }
     }
   }
-  if (active === 0) errors.push('Attiva almeno una riga nella colonna Traduci');
+  // Con soli asset senza testi non ci sono righe da tradurre.
+  if (active === 0 && frames.some(frame => frame.textLayers.length)) errors.push('Attiva almeno una riga nella colonna Traduci');
   return [...new Set(errors)];
 }

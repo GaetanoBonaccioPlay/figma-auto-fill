@@ -926,6 +926,39 @@ test('prima di esportare chiede suffisso e section; con Lang il paese resta solo
   } finally { await env.close(); }
 });
 
+test('frame senza testi: l\'agente chiede quali asset copiare in ogni lingua, di base nessuno', async () => {
+  const env = await setup();
+  const banner = { ...FRAME, id: '1:9', name: 'Banner', label: 'Banner', baseName: 'Banner', textLayers: [] };
+  const state = { existing: [], exports: {}, frame: banner,
+    ui: { naming: { template: '{Nome}', start: 1, date: '' }, baseNames: {}, sectionMode: 'none', targets: ['IT', 'EN'], primary: 'IT', translateTextless: ['1:9'] } };
+  try {
+    await env.connectPlugin(state);
+    const path = await writeFixture(join(env.dir, 'img.xlsx'), [{ name: 'Copy', rows: [['Italiano', 'English'], ['Acquista ora', 'Shop now']] }]);
+    await env.call('analyze_client_excel', { path });
+    const selection = (await env.call('get_selection')).data;
+    assert.equal(selection.frames[0].textless, true);
+    await env.call('match_selection');
+    // senza testi non c'è una Colonna sorgente dai dati: le lingue si passano esplicitamente
+    const settings = { languages: ['IT'], page: 'export', section_mode: 'none' };
+    const ask = (await env.call('generate_exports', settings)).data;
+    assert.equal(ask.status, 'confirm-settings');
+    const question = ask.questions.find(item => item.param === 'translate_textless');
+    assert.equal(question.multiSelect, true);
+    assert.deepEqual(question.options.map(option => [option.value, option.recommended]), [['Banner', true]], 'consigliato quello attivo nel plugin');
+    assert.equal(state.generated, undefined, 'nessun export prima della risposta');
+
+    const none = await env.call('generate_exports', { ...settings, translate_textless: [] });
+    assert.equal(none.isError, true, 'solo asset senza testi e nessuno scelto: nulla da esportare');
+    assert.equal((await env.call('generate_exports', { ...settings, translate_textless: ['Logo'] })).isError, true);
+
+    const done = (await env.call('generate_exports', { ...settings, translate_textless: ['Banner'] })).data;
+    assert.equal(done.status, 'done');
+    assert.deepEqual(state.generated.translateTextless, ['1:9']);
+    assert.deepEqual(state.generated.rows, []);
+    assert.deepEqual(done.usedSettings.textlessCopied, ['Banner']);
+  } finally { await env.close(); }
+});
+
 test('stessa CTA in due righe con traduzioni diverse: ambiguo, generazione bloccata finché il designer non sceglie', async () => {
   const env = await setup();
   try {

@@ -35,6 +35,12 @@ Se l'intestazione dice **Agente in uso da un altro plugin**, il plugin è aperto
 
 **Aggiornare:** scarica la nuova release, sostituisci la cartella del plugin con quella nuova e fai di nuovo doppio clic sul file `.mcpb`. Aggiorna sempre tutti e due insieme: un server di una versione precedente non riesce a collegarsi se è già attivo quello nuovo.
 
+#### Novità della 1.0.7
+
+- **Ordine come sul canvas.** Frame selezionati, righe del foglio traduzioni ed export seguono la posizione sul canvas: prima chi sta più in alto (una y negativa viene prima di una positiva), a parità di altezza da sinistra a destra. Prima contava l'ordine dei layer, che resta solo come spareggio tra frame nella stessa posizione. Anche la numerazione `{N↑}` / `{N↓}` segue il nuovo ordine.
+- **Asset senza testi.** Se selezioni un frame senza livelli di testo (per esempio un banner fatto solo di immagini), la sua scheda mostra il flag **Nessun testo: crea una copia per ogni lingua**. Se lo attivi il plugin crea una copia per ogni lingua, e l'immagine la sostituisci tu; se resta spento (è la scelta predefinita) il frame non viene esportato. Prima questi frame venivano copiati sempre, senza chiedere. Un MASTER senza testi già esportato parte con il flag attivo.
+- **Modalità agente.** Se tra i frame ce ne sono senza testi, prima di generare l'agente ti chiede quali copiare in ogni lingua (scelta multipla, di base nessuno).
+
 #### Novità della 1.0.6
 
 - **Dove creare gli export.** Nella sezione 3 del plugin scegli se creare gli export nella pagina `EXPORT` (come prima, è la scelta predefinita) oppure **nella stessa pagina dei frame selezionati**. In questo caso gli export si mettono a destra di tutto il contenuto della pagina, allineati in alto, e i tuoi livelli non vengono riordinati né toccati. Le generazioni successive si impilano sotto le precedenti. La scelta si ricorda alla riapertura del plugin.
@@ -92,7 +98,7 @@ Il **Modello nome output** vale per tutti i frame selezionati e funziona come **
 - `{Lingua}` e `{Paese}` sono sempre minuscoli. Se il modello non contiene nessuna delle due, il codice lingua viene aggiunto in fondo (`_EN`).
 - Le nuove versioni aggiungono `_v2`, `_v3` al valore di `{Nome}`.
 - Ogni scheda frame mostra l'anteprima dei nomi, e due export con lo stesso nome bloccano la generazione.
-- I frame selezionati possono avere lo stesso nome: nell'anteprima e nella colonna `Frame` dell'Excel compaiono come `Nome (1)`, `Nome (2)` nell'ordine dei layer. Basta che il modello li distingua, per esempio con `{N↑}` o `{Ratio}`.
+- I frame selezionati possono avere lo stesso nome: nell'anteprima e nella colonna `Frame` dell'Excel compaiono come `Nome (1)`, `Nome (2)` nell'ordine del canvas. Basta che il modello li distingua, per esempio con `{N↑}` o `{Ratio}`.
 - Modello e numero iniziale vengono salvati per i prossimi avvii.
 
 ### Lingue e varianti
@@ -110,7 +116,7 @@ Le schede sono affiancate nell'ordine English, German, French, Spanish, Dutch, I
 
 ![Foglio di traduzione con intervallo selezionato e celle in fallback](docs/screenshots/03-anteprima.png)
 
-**Genera locales** crea un unico foglio con intestazioni fisse (`Traduci`, `Key` e lingue) e una riga di separazione per ogni frame, nello stesso ordine dall'alto verso il basso dei layer Figma. Le celle gialle sono quelle che useranno un fallback.
+**Genera locales** crea un unico foglio con intestazioni fisse (`Traduci`, `Key` e lingue) e una riga di separazione per ogni frame, nell'ordine del canvas: dall'alto verso il basso (anche con y negative), poi da sinistra a destra. Le celle gialle sono quelle che useranno un fallback.
 
 - Attiva le righe una per una oppure con **Traduci tutto**. Ripremendo **Genera locales** le correzioni compatibili già inserite restano.
 - Seleziona più celle trascinando o con Maiusc+clic. Con ⌘/Ctrl+C e ⌘/Ctrl+V copi e incolli intervalli da un altro foglio: tabulazioni e ritorni a capo separano colonne e righe.
@@ -154,12 +160,13 @@ Il frame della lingua principale tra gli export è marcato come **MASTER**. Per 
 
 Le tre sezioni numerate del plugin seguono il flusso di lavoro e si aprono e chiudono facendo clic sul titolo.
 
-1. **Frame e lingue.** Seleziona uno o più frame o section in Figma; una section include i frame al suo interno nell'ordine dei layer, comprese le section dei MASTER in `EXPORT`. Scegli il modello del nome e le lingue, poi premi **Genera locales**.
+1. **Frame e lingue.** Seleziona uno o più frame o section in Figma; una section include i frame al suo interno nell'ordine del canvas, comprese le section dei MASTER in `EXPORT`. Scegli il modello del nome e le lingue, poi premi **Genera locales**.
 2. **Anteprima traduzioni.** Attiva le righe e inserisci o correggi i testi, oppure lavora in Excel e reimporta il file.
 3. **Crea o aggiorna gli export.** Scegli la pagina (`EXPORT` o quella dei frame) e, se vuoi, le section, poi premi **Crea / aggiorna export**.
 
 Prima di iniziare, dai nomi univoci ai livelli di testo da tradurre, per esempio `headline` e `cta`: diventano le chiavi del foglio.
 
+- Un frame senza livelli di testo viene esportato solo se attivi **crea una copia per ogni lingua** nella sua scheda.
 - I livelli di testo nascosti, o dentro un gruppo o frame nascosto, non compaiono tra i campi da tradurre e restano invariati negli export.
 - Se più livelli visibili hanno lo stesso nome, il plugin li numera in ordine (`headline_1`, `headline_2`, …) senza rinominarli in Figma e mostra un avviso sotto l'anteprima.
 

@@ -77,7 +77,7 @@ Il Brand è un aiuto, non un vincolo: si può lavorare senza Brand e quando c'è
 3. SELEZIONE — chiedi di selezionare i frame in Figma con il plugin aperto (bridge_status, get_selection).
 4. ABBINAMENTO — chiama match_selection con le colonne confermate. La Colonna sorgente si sceglie dai dati (sourceChoice): se differisce dalla lingua principale del profilo riportalo in una riga. Presenta UN SOLO riepilogo: abbinamenti simili (con punteggio), abbinamenti ambigui ("ambiguous": lo stesso testo in più righe con traduzioni diverse; mostra le traduzioni di ogni riga e fai scegliere la riga, poi passala in confirm_matches assign), Livelli orfani e Celle multi-livello (queste ultime vanno sistemate dal designer, non abbinarle). Se tra gli orfani ci sono livelli di contorno (To:, Reply to:, date, logo) proponi di escluderli con exclude_layers (restano nel Profilo brand, o nella sessione se non c'è Brand) e richiama match_selection. Registra le decisioni con confirm_matches.
    LINGUE — solo ora, dopo l'abbinamento, proponi le lingue da generare: quelle in "languages.needed" (le colonne con almeno una traduzione nelle righe usate dai frame). Le lingue in "languages.notNeeded" hanno traduzioni solo in righe che non sono nei frame selezionati (es. un disclaimer): non proporle e dillo in una riga. Se una lingua necessaria ha celle vuote (missingRows), segnalalo. Chiedi conferma.
-5. GENERAZIONE — chiama generate_exports con le lingue confermate. Se risponde "confirm-settings", PRIMA di esportare fai le domande in "questions" con lo strumento AskUserQuestion (una domanda per voce, opzioni con gli esempi di nome o di section, la consigliata per prima): suffisso Lang o Lang-Country, section (divise per country, divise per lang, una sola con nome personalizzato — in quel caso chiedi il nome —, no) e pagina (EXPORT o stessa pagina dei frame). Non scegliere tu: di base il paese non va nel nome se la lingua non ha altre varianti (EN_GB → EN), salvo che il designer scelga Lang-Country. Poi richiama con language_suffix, section_mode, section_name (solo per la section personalizzata) e page. Se risponde "conflict", chiedi se sostituire (replace) o creare una nuova versione (version) e richiama con on_conflict.
+5. GENERAZIONE — chiama generate_exports con le lingue confermate. Se risponde "confirm-settings", PRIMA di esportare fai le domande in "questions" con lo strumento AskUserQuestion (una domanda per voce, opzioni con gli esempi di nome o di section, la consigliata per prima): suffisso Lang o Lang-Country, frame senza testi da copiare in ogni lingua (solo se ce ne sono; a scelta multipla, di base nessuno), section (divise per country, divise per lang, una sola con nome personalizzato — in quel caso chiedi il nome —, no) e pagina (EXPORT o stessa pagina dei frame). Non scegliere tu: di base il paese non va nel nome se la lingua non ha altre varianti (EN_GB → EN), salvo che il designer scelga Lang-Country. Poi richiama con language_suffix, section_mode, section_name (solo per la section personalizzata) e page. Se risponde "conflict", chiedi se sostituire (replace) o creare una nuova versione (version) e richiama con on_conflict.
 6. EXCEL AGGIORNATO — solo se le traduzioni vengono da un Excel sul Mac (analyze_client_excel); con load_translations salta questo passo. Chiama write_updated_excel. Di base la copia contiene SOLO le righe usate dai frame e non aggiunge i Livelli orfani (aggiungili con add_orphans solo se il designer lo chiede). Non sovrascrivere celle piene: mostra i conflitti e passa overwrite solo per quelle che il designer conferma.
 7. TRADUZIONE AI (facoltativa) — alla fine chiedi SOLO se il designer vuole tradurre le celle vuote (list_empty_cells ne dà il numero). Se sì, traduci rispettando il Glossario brand (se c'è un Brand), fai rivedere le traduzioni, salvale con save_ai_translations e rilancia generate_exports (e write_updated_excel se c'è un Excel sul Mac).
 8. REFERENCE — chiama pending_profile_updates. Senza Brand chiedi se salvare questo Excel come reference per la prossima volta (proponi suggestedName, il designer può cambiarlo). Con un Brand, se ci sono novità (Modello Excel, lingue, impostazioni usate diverse dal profilo), elencale in una riga e chiedi se ricordarle. Solo dopo un sì chiama apply_profile_updates; con un no il profilo non cambia.`;
@@ -219,6 +219,7 @@ export function createMcpServer(deps: {
       frames: frames.map(frame => ({
         id: frame.id, label: frameLabel(frame), size: `${frame.width}×${frame.height}`, managedRole: frame.managedRole ?? null,
         hiddenTextLayers: frame.hiddenTextLayers ?? 0, duplicateKeys: frame.duplicateKeys ?? [],
+        ...(frame.textLayers.length ? {} : { textless: true }),
         textLayers: frame.textLayers.map(layer => ({ key: layer.key, text: layer.text }))
       }))
     };
@@ -626,14 +627,23 @@ export function createMcpServer(deps: {
         .describe('Section degli export: locale = una per lingua-paese (en_gb/), base = una per lingua (en/, con le sue varianti), custom = una sola section con il nome section_name (tutte le lingue in colonne), none = nessuna'),
       section_name: z.string().optional().describe('Nome della section unica, solo con section_mode custom (es. "Campagna Natale")'),
       page: z.enum(['export', 'source']).optional()
-        .describe('Dove creare gli export: export = pagina EXPORT (creata se manca), source = stessa pagina dei frame selezionati, a destra del contenuto')
+        .describe('Dove creare gli export: export = pagina EXPORT (creata se manca), source = stessa pagina dei frame selezionati, a destra del contenuto'),
+      translate_textless: z.array(z.string()).optional()
+        .describe('Frame senza livelli di testo (asset solo immagine) da copiare comunque in ogni lingua, per nome o id; gli altri senza testo non vengono esportati. [] = nessuno')
     },
-    async ({ languages, on_conflict, language_suffix, section_mode, section_name, page: requestedPage }) => {
+    async ({ languages, on_conflict, language_suffix, section_mode, section_name, page: requestedPage, translate_textless }) => {
       const brand = session.brand;
       const excel = requireExcel();
       const frames = session.selection;
       if (!frames || !session.match) throw new Error('Esegui prima match_selection');
-      if (!session.accepted.size) throw new Error('Nessun livello abbinato: controlla Colonna sorgente e frame selezionati');
+      // Asset senza testi: non hanno righe da abbinare, si decide solo se copiarli in ogni lingua.
+      const textless = frames.filter(frame => !frame.textLayers.length);
+      if (!session.accepted.size && textless.length < frames.length) throw new Error('Nessun livello abbinato: controlla Colonna sorgente e frame selezionati');
+      const translateTextless = translate_textless?.map(value => {
+        const frame = textless.find(item => item.id === value || frameLabel(item) === value);
+        if (!frame) throw new Error(`"${value}" non è tra i frame senza testi: ${textless.map(item => frameLabel(item)).join(', ') || 'nessuno'}`);
+        return frame.id;
+      });
       const unresolved = pendingAmbiguous();
       if (unresolved.length) {
         throw new Error(`Abbinamenti ambigui da risolvere prima di generare (confirm_matches assign): ${unresolved.map(item => `${item.layer.frame} / ${item.layer.key} → righe ${item.rows.join(', ')}`).join('; ')}`);
@@ -688,7 +698,8 @@ export function createMcpServer(deps: {
       const missingSectionName = section_mode === 'custom' && !sectionName;
       // Il suffisso conta solo se qualche lingua ha un paese: con EN, DE, FR i due modi danno gli stessi nomi.
       const suffixMatters = targets.some(code => code.includes('_'));
-      if ((suffixMatters && !language_suffix) || !section_mode || missingSectionName || !page) {
+      const missingTextless = textless.length > 0 && !translateTextless;
+      if ((suffixMatters && !language_suffix) || !section_mode || missingSectionName || !page || missingTextless) {
         const sample = frames[0];
         const context = { name: baseNames[sample.id], index: 0, count: frames.length, width: sample.width ?? 0, height: sample.height ?? 0 };
         const names = (suffix: LanguageSuffix) => targets.map(code =>
@@ -696,7 +707,7 @@ export function createMcpServer(deps: {
         const kept = targets.filter(code => code.includes('_') && !shortLanguages(targets, 'lang').includes(code));
         return {
           status: 'confirm-settings',
-          message: 'Prima di generare chiedi al designer, con AskUserQuestion e una domanda per ciascun punto in "questions", le impostazioni mancanti. Mostra gli esempi nelle opzioni. Se sceglie la section con nome personalizzato chiedigli il nome (risposta libera). Poi richiama generate_exports con language_suffix, section_mode, section_name se serve e page (e languages se le avevi passate).',
+          message: 'Prima di generare chiedi al designer, con AskUserQuestion e una domanda per ciascun punto in "questions", le impostazioni mancanti. Mostra gli esempi nelle opzioni. Se sceglie la section con nome personalizzato chiedigli il nome (risposta libera). Per i frame senza testi usa una domanda a scelta multipla. Poi richiama generate_exports con language_suffix, section_mode, section_name se serve, page e translate_textless se richiesto (e languages se le avevi passate).',
           questions: [
             ...(suffixMatters && !language_suffix ? [{
               param: 'language_suffix',
@@ -730,13 +741,26 @@ export function createMcpServer(deps: {
                 { value: 'export', label: 'Nella pagina EXPORT', example: ['EXPORT'] },
                 { value: 'source', label: 'Nella stessa pagina dei frame selezionati', note: 'Gli export si affiancano a destra del contenuto della pagina' }
               ].map(option => ({ ...option, recommended: option.value === suggestedPage || undefined }))
+            }] : []),
+            ...(missingTextless ? [{
+              param: 'translate_textless',
+              question: 'Questi frame non hanno testi (asset solo immagine): quali vuoi copiare in ogni lingua per sostituire poi l\'immagine?',
+              multiSelect: true,
+              note: 'Quelli non scelti non vengono esportati. Passa i nomi scelti, oppure [] per nessuno.',
+              options: textless.map(frame => ({
+                value: frameLabel(frame), label: frameLabel(frame),
+                recommended: ui?.translateTextless?.includes(frame.id) || undefined
+              }))
             }] : [])
           ]
         };
       }
       const suffix: LanguageSuffix = language_suffix ?? 'lang';
       const finalNaming: NamingOptions = { ...naming, shortLanguages: shortLanguages(targets, suffix) };
-      const base = { frameIds, targets, primary, baseNames, naming: finalNaming, pageMode: page };
+      const base = { frameIds, targets, primary, baseNames, naming: finalNaming, pageMode: page, translateTextless: translateTextless ?? [] };
+      if (textless.length === frames.length && !base.translateTextless.length) {
+        throw new Error('I frame selezionati non hanno testi e nessuno è stato scelto in translate_textless: non c\'è nulla da esportare');
+      }
       const sectionMode = section_mode;
       const plan = await deps.bridge.request<{ replacements: Array<{ id: string; name: string; language: string }> }>('plan', base);
       if (plan.replacements.length && !on_conflict) {
@@ -761,7 +785,8 @@ export function createMcpServer(deps: {
         status: 'done', created: result.names, page: result.page ?? null, fallbackCells: fallbacks, warnings: result.warnings,
         usedSettings: {
           source: fromPlugin ? 'plugin' : brand ? 'profilo brand' : 'default', nameTemplate: naming.template, languageSuffix: suffix,
-          baseNames: base.baseNames, sectionMode, ...(sectionName ? { sectionName } : {}), page
+          baseNames: base.baseNames, sectionMode, ...(sectionName ? { sectionName } : {}), page,
+          ...(textless.length ? { textlessCopied: textless.filter(frame => base.translateTextless.includes(frame.id)).map(frame => frameLabel(frame)) } : {})
         },
         profileSuggestion: differences.length
           ? `Impostazioni diverse da ${brand!.name}: ${differences.join('; ')}. A fine sessione chiedi in una riga se ricordarle (pending_profile_updates).`

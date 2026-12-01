@@ -23,7 +23,7 @@ type GenerateRequest = {
   kind: 'generate'; frameIds: string[]; rows: TranslationRow[]; targets: string[];
   primary: string; baseNames: Record<string, string>; naming: NamingOptions;
   collisionMode: 'replace' | 'version'; confirmedReplacementIds: string[];
-  sectionMode: ExportSectionMode; sectionName: string; pageMode: ExportPageMode;
+  sectionMode: ExportSectionMode; sectionName: string; pageMode: ExportPageMode; translateTextless: string[];
 };
 
 const element = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -43,6 +43,8 @@ const state = {
   importedName: '',
   // Pagina scelta dal designer per i nuovi export; un MASTER selezionato la sostituisce solo finché resta selezionato.
   exportPage: 'export' as ExportPageMode,
+  // Asset senza testi: true = copia in ogni lingua. Di base spento; un MASTER già esportato parte attivo.
+  textless: new Map<string, boolean>(),
   busy: false,
   pendingRequest: null as GenerateRequest | null,
   pendingLocalsFrameIds: null as string[] | null,
@@ -127,6 +129,18 @@ function showError(error: unknown): void {
   element('result').className = 'error';
 }
 
+function isTextless(frame: FrameInfo): boolean {
+  return frame.textLayers.length === 0;
+}
+
+function translatesTextless(frame: FrameInfo): boolean {
+  return state.textless.get(frame.id) ?? frame.managedRole === 'master';
+}
+
+function textlessToTranslate(): string[] {
+  return state.frames.filter(frame => isTextless(frame) && translatesTextless(frame)).map(frame => frame.id);
+}
+
 function renderFrames(): void {
   const host = element('frames');
   host.replaceChildren();
@@ -176,6 +190,21 @@ function renderFrames(): void {
     preview.className = 'name-preview';
     preview.dataset.frame = frame.id;
     card.append(title, source, base, preview);
+    if (isTextless(frame)) {
+      const flag = document.createElement('label');
+      flag.className = 'inline textless-flag';
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = translatesTextless(frame);
+      checkbox.addEventListener('change', () => {
+        state.textless.set(frame.id, checkbox.checked);
+        renderValidation();
+      });
+      const text = document.createElement('span');
+      text.textContent = 'Nessun testo: crea una copia per ogni lingua (l’immagine la sostituisci tu). Se spento il frame non viene esportato.';
+      flag.append(checkbox, text);
+      card.append(flag);
+    }
     host.append(card);
   }
   renderNamePreviews();
@@ -833,7 +862,11 @@ function diagnostics(): string[] {
   if (!state.frames.length) errors.push('Seleziona almeno un frame Figma');
   if (!state.targets.size) errors.push('Seleziona almeno una lingua');
   if (state.frames.length && state.frames.every(frame => frame.managedRole === 'master') && [...state.targets].every(code => code === state.primary)) errors.push('Seleziona una lingua da creare o aggiornare oltre al MASTER');
-  if (!state.rows.length) errors.push('Genera locales o importa un file Excel');
+  const withText = state.frames.some(frame => !isTextless(frame));
+  if (!state.rows.length && withText) errors.push('Genera locales o importa un file Excel');
+  if (state.frames.length && !withText && !textlessToTranslate().length) {
+    errors.push('I frame selezionati non hanno testi: attiva "crea una copia per ogni lingua" sugli asset da tradurre');
+  }
   if (sectionMode() === 'custom' && !sectionName()) errors.push('Indica il nome della section');
   for (const frame of state.frames) {
     if (frame.managedRole === 'locale') errors.push(`${frame.name}: seleziona il MASTER per rieditare`);
@@ -842,7 +875,7 @@ function diagnostics(): string[] {
     catch (error) { errors.push((error as Error).message); }
   }
   if (state.frames.length) errors.push(...namingErrors(state.frames.map((frame, index) => ({ ...nameContext(frame, index), label: frameLabel(frame) })), outputLanguages(), naming()));
-  if (state.rows.length && state.frames.length && state.targets.size) errors.push(...validateRows(state.rows, state.frames, [...new Set([state.primary, ...state.targets])], state.primary));
+  if ((state.rows.length || withText) && state.frames.length && state.targets.size) errors.push(...validateRows(state.rows, state.frames, [...new Set([state.primary, ...state.targets])], state.primary));
   return [...new Set(errors)];
 }
 
@@ -1008,13 +1041,15 @@ element('generate').addEventListener('click', () => {
     sectionMode: sectionMode(),
     sectionName: sectionName(),
     pageMode: pageMode(),
+    translateTextless: textlessToTranslate(),
     collisionMode: 'version',
     confirmedReplacementIds: []
   };
   send({
     kind: 'inspect', frameIds: state.pendingRequest.frameIds, targets: state.pendingRequest.targets,
     primary: state.pendingRequest.primary, baseNames: state.pendingRequest.baseNames,
-    naming: state.pendingRequest.naming, pageMode: state.pendingRequest.pageMode
+    naming: state.pendingRequest.naming, pageMode: state.pendingRequest.pageMode,
+    translateTextless: state.pendingRequest.translateTextless
   });
 });
 
@@ -1347,6 +1382,7 @@ startAgentBridge((connected, status) => {
   sectionMode: sectionMode(),
   sectionName: sectionName(),
   pageMode: pageMode(),
+  translateTextless: textlessToTranslate(),
   targets: [...state.targets],
   primary: state.primary
 }));

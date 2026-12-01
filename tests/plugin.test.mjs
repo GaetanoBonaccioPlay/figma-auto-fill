@@ -436,6 +436,67 @@ test('nella pagina dei frame una lingua aggiunta a un gruppo precedente non copr
   assert.deepEqual(others.filter(overlaps).map(node => node.name), []);
 });
 
+test('selezione ed export seguono il canvas: y più piccola (anche negativa) prima, poi x', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const page = figma.currentPage;
+  sourceFrame.y = 300;
+  const make = (name, x, y) => { const frame = sourceFrame.clone(); frame.name = name; frame.x = x; frame.y = y; page.appendChild(frame); return frame; };
+  const top = make('260717_Top_NL', 0, -200);
+  const right = make('260717_Right_NL', 900, 300);
+  const section = figma.createSection();
+  section.y = -1000;
+  const nested = sourceFrame.clone();
+  nested.name = '260717_Nested_NL';
+  nested.y = 10;
+  section.appendChild(nested);
+  page.selection = [right, sourceFrame, top, section];
+  await figma.ui.onmessage({ kind: 'ready' });
+  assert.deepEqual(Array.from(messages.at(-1).frames, frame => frame.name),
+    ['260717_Nested_NL', '260717_Top_NL', '260717_Hero_NL', '260717_Right_NL']);
+
+  const frames = [nested, top, sourceFrame, right];
+  await figma.ui.onmessage({
+    ...request(sourceFrame.id), frameIds: frames.map(frame => frame.id),
+    baseNames: Object.fromEntries(frames.map(frame => [frame.id, frame.name.replace(/_NL$/, '')])),
+    rows: frames.map(frame => ({ frame: frame.name, key: 'headline', translate: true, values: { EN: 'Sale', NL: '' } }))
+  });
+  assert.equal(messages.at(-1).kind, 'done');
+  const exportPage = figma.root.children.find(node => node.name === 'EXPORT');
+  const masters = exportPage.children.filter(node => node.getPluginData('autoFillRole') === 'master').sort((a, b) => a.y - b.y);
+  assert.deepEqual(masters.map(node => node.name), ['260717_Nested_EN', '260717_Top_EN', '260717_Hero_EN', '260717_Right_EN']);
+});
+
+test('asset senza testi: copiato in ogni lingua solo se richiesto, altrimenti saltato', async () => {
+  const { figma, sourceFrame, messages } = pluginHarness();
+  const page = figma.currentPage;
+  const image = new sourceFrame.constructor('Banner', []);
+  image.y = 400;
+  page.appendChild(image);
+  page.selection = [sourceFrame, image];
+  await figma.ui.onmessage({ kind: 'ready' });
+  assert.deepEqual(Array.from(messages.at(-1).frames, frame => frame.textLayers.length), [1, 0]);
+  const input = { ...request(sourceFrame.id), frameIds: [sourceFrame.id, image.id],
+    baseNames: { [sourceFrame.id]: '260717_Hero', [image.id]: 'Banner' } };
+
+  await figma.ui.onmessage({ ...input, translateTextless: [] });
+  assert.equal(messages.at(-1).kind, 'done');
+  assert.deepEqual(Array.from(messages.at(-1).names).sort(), ['260717_Hero_EN', '260717_Hero_NL']);
+
+  figma.currentPage = page;
+  await figma.ui.onmessage({ ...input, translateTextless: [image.id] });
+  assert.equal(messages.at(-1).kind, 'done');
+  assert.deepEqual(Array.from(messages.at(-1).names).sort(), ['260717_Hero_v2_EN', '260717_Hero_v2_NL', 'Banner_EN', 'Banner_NL']);
+
+  figma.currentPage = page;
+  page.selection = [image];
+  const onlyImage = { ...input, frameIds: [image.id], rows: [], baseNames: { [image.id]: 'Banner' } };
+  await figma.ui.onmessage({ ...onlyImage, translateTextless: [] });
+  assert.equal(messages.at(-1).kind, 'error');
+  assert.match(messages.at(-1).message, /non hanno livelli di testo/);
+  await figma.ui.onmessage({ ...onlyImage, translateTextless: [image.id] });
+  assert.equal(messages.at(-1).kind, 'done', 'senza righe da tradurre basta il flag');
+});
+
 test('il MASTER creato nella pagina dei frame non si aggiorna in EXPORT', async () => {
   const { figma, sourceFrame, messages } = pluginHarness();
   await figma.ui.onmessage({ ...request(sourceFrame.id), pageMode: 'source' });

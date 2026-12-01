@@ -22,12 +22,15 @@ type GenerateRequest = {
   // Nome della section unica quando sectionMode è 'custom'.
   sectionName?: string;
   pageMode?: ExportPageMode;
+  // Frame senza livelli di testo (asset solo immagine) da copiare comunque in ogni lingua; gli altri senza testo si saltano.
+  // Assente (client precedenti) = si copiano tutti, come prima.
+  translateTextless?: string[];
   collisionMode: 'replace' | 'version';
   confirmedReplacementIds: string[];
 };
 type InspectRequest = {
   kind: 'inspect'; frameIds: string[]; targets: string[]; primary: string;
-  baseNames: Record<string, string>; naming?: NamingOptions; pageMode?: ExportPageMode;
+  baseNames: Record<string, string>; naming?: NamingOptions; pageMode?: ExportPageMode; translateTextless?: string[];
 };
 type SaveLanguageSettingsRequest = { kind: 'save-language-settings'; settings: LanguageSettings };
 type ReadLocalsRequest = { kind: 'read-locals'; frameIds: string[] };
@@ -167,6 +170,7 @@ function selectedFrames(): FrameNode[] {
     if (node.type === 'FRAME' || node.type === 'SECTION') collect(node);
   }
   const frames = [...byId.values()];
+  const points = new Map(frames.map(frame => [frame.id, canvasPoint(frame)]));
   const path = (node: FrameNode): number[] => {
     const indices: number[] = [];
     let current: SceneNode = node;
@@ -179,7 +183,13 @@ function selectedFrames(): FrameNode[] {
     return indices;
   };
   const paths = new Map(frames.map(frame => [frame.id, path(frame)]));
+  // Ordine del canvas: dall'alto in basso (una y negativa sta sopra una positiva), poi da sinistra a destra;
+  // a parità di posizione vale l'ordine dei layer.
   return frames.sort((a, b) => {
+    const pa = points.get(a.id)!;
+    const pb = points.get(b.id)!;
+    if (pa.y !== pb.y) return pa.y - pb.y;
+    if (pa.x !== pb.x) return pa.x - pb.x;
     const left = paths.get(a.id)!;
     const right = paths.get(b.id)!;
     for (let index = 0; index < Math.min(left.length, right.length); index++) {
@@ -187,6 +197,33 @@ function selectedFrames(): FrameNode[] {
     }
     return right.length - left.length;
   });
+}
+
+// Posizione sul canvas: x e y di un frame dentro una section sono relative alla section.
+function canvasPoint(node: SceneNode): { x: number; y: number } {
+  if ('absoluteTransform' in node && node.absoluteTransform) return { x: node.absoluteTransform[0][2], y: node.absoluteTransform[1][2] };
+  let x = node.x;
+  let y = node.y;
+  for (let parent = node.parent; parent && parent.type !== 'PAGE' && parent.type !== 'DOCUMENT'; parent = parent.parent) {
+    // I figli di un gruppo hanno coordinate relative al primo contenitore che non è un gruppo.
+    if (parent.type !== 'GROUP' && 'x' in parent && 'y' in parent) { x += parent.x; y += parent.y; }
+  }
+  return { x, y };
+}
+
+function hasText(frame: FrameNode): boolean {
+  return keyedTextNodes(frame).nodes.length > 0;
+}
+
+// Frame da esportare: tutti quelli con testi, più gli asset senza testi che il designer vuole in ogni lingua.
+function framesToExport(selected: FrameNode[], translateTextless: string[] | undefined): FrameNode[] {
+  if (!translateTextless) return selected;
+  const wanted = new Set(translateTextless);
+  const frames = selected.filter(frame => hasText(frame) || wanted.has(frame.id));
+  if (!frames.length) {
+    throw new Error('Nessun frame da esportare: i frame selezionati non hanno livelli di testo. Attiva "Crea una copia per ogni lingua" sugli asset da tradurre');
+  }
+  return frames;
 }
 
 function selectionSnapshot(frames = selectedFrames()): FrameInfo[] {
@@ -477,13 +514,14 @@ function nameContexts(frames: FrameNode[], baseNames: Record<string, string>): M
   }]));
 }
 
+// I nomi si calcolano su tutta la selezione (come le anteprime della UI), le sostituzioni solo sui frame esportati.
 async function replacementsFor(
-  frames: FrameNode[], targets: string[], primary: string,
+  selected: FrameNode[], frames: FrameNode[], targets: string[], primary: string,
   baseNames: Record<string, string>, naming: NamingOptions, pageMode: ExportPageMode
 ): Promise<Replacement[]> {
-  const contexts = nameContexts(frames, baseNames);
+  const contexts = nameContexts(selected, baseNames);
   const masters = frames.filter(frame => managedRole(frame) === 'master');
-  const page = outputPage(pageMode, frames);
+  const page = outputPage(pageMode, selected);
   for (const master of masters) {
     if (!page || exportParentPage(master) !== page) {
       throw new Error(`${master.name}: il MASTER non si trova in EXPORT; per aggiornarlo crea gli export nella stessa pagina dei frame selezionati`);
@@ -516,7 +554,7 @@ async function replacementsFor(
 }
 
 async function generate(request: GenerateRequest): Promise<{ names: string[]; warnings: string[]; page: string }> {
-  const frames = selectedForRequest(request.frameIds);
+  const selected = selectedForRequest(request.frameIds);
   const primary = normalizeLanguage(request.primary);
   const targets = [...new Set([primary, ...request.targets.map(normalizeLanguage)])];
   if (request.collisionMode !== 'replace' && request.collisionMode !== 'version') throw new Error('Scegli se sostituire l’export o creare una nuova versione');
@@ -527,11 +565,12 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
   const pageMode = request.pageMode ?? 'export';
   if (pageMode !== 'export' && pageMode !== 'source') throw new Error('Pagina degli export non valida');
   const naming = request.naming ?? DEFAULT_NAMING;
-  const contexts = nameContexts(frames, request.baseNames);
-  const nameLabels = frameLabels(frames.map(frame => frame.name));
-  const nameProblems = namingErrors(frames.map((frame, index) => ({ ...contexts.get(frame.id)!, label: nameLabels[index] })), targets, naming);
+  const contexts = nameContexts(selected, request.baseNames);
+  const nameLabels = frameLabels(selected.map(frame => frame.name));
+  const nameProblems = namingErrors(selected.map((frame, index) => ({ ...contexts.get(frame.id)!, label: nameLabels[index] })), targets, naming);
   if (nameProblems.length) throw new Error(nameProblems.join('\n'));
-  const candidates = await replacementsFor(frames, targets, primary, request.baseNames, naming, pageMode);
+  const frames = framesToExport(selected, request.translateTextless);
+  const candidates = await replacementsFor(selected, frames, targets, primary, request.baseNames, naming, pageMode);
   const replacements = request.collisionMode === 'replace' ? candidates : [];
   if (replacements.map(item => item.id).sort().join('|') !== [...request.confirmedReplacementIds].sort().join('|')) {
     throw new Error('I frame da sostituire sono cambiati: verifica di nuovo la lista');
@@ -825,12 +864,13 @@ function rememberSettings(master: FrameNode, sectionMode: ExportSectionMode, sec
 }
 
 async function planFor(message: InspectRequest): Promise<{ replacements: Replacement[]; selections: Array<{ frame: string; language: string; action: 'master' | 'replace' | 'create' }> }> {
-  const frames = selectedForRequest(message.frameIds);
+  const selected = selectedForRequest(message.frameIds);
+  const frames = framesToExport(selected, message.translateTextless);
   const primary = normalizeLanguage(message.primary);
   const targets = [...new Set([primary, ...message.targets.map(normalizeLanguage)])];
   const pageMode = message.pageMode ?? 'export';
   if (pageMode !== 'export' && pageMode !== 'source') throw new Error('Pagina degli export non valida');
-  const replacements = await replacementsFor(frames, targets, primary, message.baseNames, message.naming ?? DEFAULT_NAMING, pageMode);
+  const replacements = await replacementsFor(selected, frames, targets, primary, message.baseNames, message.naming ?? DEFAULT_NAMING, pageMode);
   const selections = frames.flatMap(frame => targets.map(language => ({
     frame: frame.name,
     language,
