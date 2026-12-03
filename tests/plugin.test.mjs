@@ -31,15 +31,65 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
     textDecoration = 'NONE';
     hasMissingFont = false;
     fontName = { family: 'Inter', style: 'Regular' };
-    width = 200;
-    height = 40;
+    fontSize = 24;
+    lineHeight = { unit: 'AUTO' };
+    letterSpacing = { unit: 'PERCENT', value: 0 };
+    leadingTrim = 'NONE';
+    paragraphSpacing = 0;
+    textTruncation = 'DISABLED';
+    _width = 200;
+    _height = 40;
+    x = 0;
+    y = 0;
+    visible = true;
+    textAlignVertical = 'TOP';
+    get absoluteBoundingBox() { const origin = this.parent?.absoluteBoundingBox ?? { x: 0, y: 0 }; return { x: origin.x + this.x, y: origin.y + this.y, width: this.width, height: this.height }; }
     constructor(name, characters) { this.id = `1:${nextId++}`; this.name = name; this._characters = characters; this.autoRename = autoRenameText; this.pluginData = new Map(); }
     get characters() { return this._characters; }
     set characters(value) { this._characters = value; if (this.autoRename) this.name = value; }
+    // Testo simulato: ogni carattere è largo metà del font-size, le parole vanno a capo quando non ci stanno.
+    get lineHeightPx() {
+      if (this.lineHeight.unit === 'PIXELS') return this.lineHeight.value;
+      if (this.lineHeight.unit === 'PERCENT') return this.fontSize * this.lineHeight.value / 100;
+      return this.fontSize * 1.2;
+    }
+    wrappedLines(width) {
+      const charWidth = this.fontSize / 2;
+      return this.characters.split('\n').reduce((total, paragraph) => {
+        let lines = 1;
+        let used = 0;
+        for (const word of paragraph.split(' ')) {
+          const next = used ? used + 1 + word.length : word.length;
+          if (used && next * charWidth > width) { lines++; used = word.length; } else used = next;
+        }
+        return total + lines;
+      }, 0);
+    }
+    get width() {
+      if (this.textAutoResize !== 'WIDTH_AND_HEIGHT') return this._width;
+      return Math.max(...this.characters.split('\n').map(paragraph => paragraph.length)) * this.fontSize / 2;
+    }
+    set width(value) { this._width = value; }
+    get height() {
+      if (this.textAutoResize === 'NONE') return this._height;
+      if (this.textAutoResize === 'WIDTH_AND_HEIGHT') return this.characters.split('\n').length * this.lineHeightPx;
+      return this.wrappedLines(this._width) * this.lineHeightPx;
+    }
+    set height(value) { this._height = value; }
+    resize(width, height) { this._width = width; this._height = height; }
+    clone() {
+      const copy = new Text(this.name, this.characters);
+      for (const key of ['x', 'y', 'textAlignVertical', 'autoRename', 'visible', 'fontName', 'fontSize', 'lineHeight', 'letterSpacing', 'leadingTrim', 'paragraphSpacing', 'textTruncation', 'textAutoResize', '_width', '_height']) copy[key] = this[key];
+      copy.pluginData = new Map(this.pluginData);
+      return copy;
+    }
+    getRangeFontName() { return this.fontName; }
+    getRangeLineHeight() { return this.lineHeight; }
+    getRangeLetterSpacing() { return this.letterSpacing; }
     getPluginData(key) { return this.pluginData.get(key) ?? ''; }
     setPluginData(key, value) { this.pluginData.set(key, value); }
     getStyledTextSegments() {
-      return [{ characters: this.characters, start: 0, end: this.characters.length, fontName: this.fontName, fontWeight: 400, textDecoration: this.textDecoration, fontSize: 24, fills: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }] }];
+      return [{ characters: this.characters, start: 0, end: this.characters.length, fontName: this.fontName, fontWeight: 400, textDecoration: this.textDecoration, fontSize: this.fontSize, fills: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }] }];
     }
     setRangeFontName(start, end, font) {
       if (failOnWrite) throw new Error('Figma write failed');
@@ -47,7 +97,18 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
       this.rangeFonts.push({ start, end, font });
     }
     setRangeTextDecoration() {}
-    remove() { this.removed = true; }
+    remove() { this.removed = true; if (this.parent?.children) this.parent.children = this.parent.children.filter(child => child !== this); }
+  }
+  // Livello non di testo (per esempio un sottotitolo vettoriale o un'immagine) accanto ai testi del frame.
+  class Shape {
+    type = 'RECTANGLE';
+    removed = false;
+    visible = true;
+    constructor(name, box) { this.id = `1:${nextId++}`; this.name = name; Object.assign(this, box); }
+    get absoluteBoundingBox() { const origin = this.parent?.absoluteBoundingBox ?? { x: 0, y: 0 }; return { x: origin.x + this.x, y: origin.y + this.y, width: this.width, height: this.height }; }
+    clone() { return new Shape(this.name, { x: this.x, y: this.y, width: this.width, height: this.height }); }
+    getPluginData() { return ''; }
+    setPluginData() {}
   }
   class Frame {
     type = 'FRAME';
@@ -56,9 +117,14 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
     y = 0;
     width = 400;
     height = 200;
-    constructor(name, children) { this.id = `1:${nextId++}`; this.name = name; this.children = children; this.pluginData = new Map(); }
+    constructor(name, children) { this.id = `1:${nextId++}`; this.name = name; this.children = children; this.pluginData = new Map(); for (const child of children) child.parent = this; }
+    get absoluteBoundingBox() {
+      let { x, y } = this;
+      for (let parent = this.parent; parent && parent.type !== 'PAGE'; parent = parent.parent) { x += parent.x; y += parent.y; }
+      return { x, y, width: this.width, height: this.height };
+    }
     findAll(predicate) { return this.children.filter(predicate); }
-    clone() { const copy = new Frame(this.name, this.children.map(text => { const child = new Text(text.name, text.characters); child.autoRename = text.autoRename; child.visible = text.visible; child.pluginData = new Map(text.pluginData); return child; })); copy.pluginData = new Map(this.pluginData); return copy; }
+    clone() { const copy = new Frame(this.name, this.children.map(text => text.clone())); copy.pluginData = new Map(this.pluginData); return copy; }
     getPluginData(key) { return this.pluginData.get(key) ?? ''; }
     setPluginData(key, value) { this.pluginData.set(key, value); }
     remove() { this.removed = true; this.parent.children = this.parent.children.filter(child => child !== this); }
@@ -104,6 +170,7 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
     async listAvailableFontsAsync() { return [{ fontName: { family: 'Inter', style: 'Regular' } }, { fontName: { family: 'Inter', style: 'Bold' } }]; },
     async loadFontAsync(font) { loadedFonts.push(font); },
     createPage() { const page = new Page(''); this.root.children.push(page); return page; },
+    createText() { const text = new Text('', ''); this.currentPage.appendChild(text); return text; },
     createSection() { const section = new Section(); this.currentPage.appendChild(section); return section; },
     async setCurrentPageAsync(page) { this.currentPage = page; },
     async getNodeByIdAsync(id) {
@@ -114,7 +181,7 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
   };
   if (existingExport) figma.root.children.push(new Page('EXPORT', [new Frame('260717_Hero_EN', [])]));
   vm.runInNewContext(source, { figma, __html__: '' });
-  return { figma, sourceText, sourceFrame, messages, loadedFonts, storage };
+  return { figma, sourceText, sourceFrame, messages, loadedFonts, storage, Shape };
 }
 
 function request(frameId) {
@@ -1095,4 +1162,85 @@ test('il bundle del plugin non contiene espressioni che Figma rifiuta come impor
   assert.equal(/(^|[^.])\beval\s*\(/.test(code), false);
   // il sandbox rifiuta anche i commenti HTML nel codice
   assert.equal(/<!--|-->/.test(code), false, 'commento HTML nel bundle');
+});
+
+function fitRequest(frameId, fitText, extra = {}) {
+  return {
+    kind: 'generate', frameIds: [frameId], targets: ['EN', 'DE', 'FR', ...Object.keys(extra)], primary: 'EN',
+    rows: [{ frame: '260717_Hero_NL', key: 'headline', translate: true, values: {
+      EN: 'Discover the new autumn collection',
+      DE: 'Jetzt entdecken: die neue Herbstkollektion',
+      FR: 'Découvrez dès maintenant la toute nouvelle collection automne hiver',
+      ...extra
+    } }],
+    baseNames: { [frameId]: '260717_Hero' }, collisionMode: 'version', confirmedReplacementIds: [], fitText
+  };
+}
+
+// Come i banner TBL: titolo in un box fisso 200×48 (2 righe a 20px con interlinea 24) e un sottotitolo subito sotto.
+// A 20px ogni riga contiene 20 caratteri; il master EN va su 2 righe.
+function fitHarness({ autoHeight = false } = {}) {
+  const harness = pluginHarness();
+  Object.assign(harness.sourceText, {
+    textAutoResize: autoHeight ? 'HEIGHT' : 'NONE', fontSize: 20, lineHeight: { unit: 'PIXELS', value: 24 }, _width: 200, _height: 48
+  });
+  const subhead = new harness.Shape('Mid Season Promo', { x: 0, y: 60, width: 200, height: 20 });
+  subhead.parent = harness.sourceFrame;
+  harness.sourceFrame.children.push(subhead);
+  return harness;
+}
+
+const exported = (figma, name) => figma.root.children.find(page => page.name === 'EXPORT').children
+  .find(frame => frame.name === name).children.find(node => node.type === 'TEXT');
+const warningFor = (done, language) => done.warnings.find(item => item.includes(`/ headline / ${language}:`)) ?? done.warnings.join('\n');
+
+test('Adattamento testo: entro il -20% torna alle righe del master, poi fino al -40% resta nel box con righe in più', async () => {
+  const { figma, sourceFrame, messages } = fitHarness();
+  const ES = 'Descubre ahora mismo la nueva colección de otoño e invierno para toda la familia, con descuentos especiales en tienda';
+  await figma.ui.onmessage(fitRequest(sourceFrame.id, true, { ES }));
+  const done = messages.at(-1);
+  assert.equal(done.kind, 'done', done.message);
+  assert.equal(exported(figma, '260717_Hero_EN').fontSize, 20, 'il master non si tocca');
+
+  const de = exported(figma, '260717_Hero_DE');
+  assert.equal(de.fontSize, 19, 'DE: 3 righe a 20px, 2 a 19px');
+  assert.deepEqual({ ...de.lineHeight }, { unit: 'PIXELS', value: 23 }, 'interlinea 24px × 19/20 arrotondata a 0,5');
+  assert.match(warningFor(done, 'DE'), /testo adattato 20px → 19px \(-5%, master 2 righe, traduzione 3 righe e fuori dal box e sopra altri livelli\)$/);
+
+  // FR: nessuna dimensione fino a 16px torna a 2 righe; a 13px le 3 righe stanno nel box (46,5px su 48) senza toccare il sottotitolo.
+  const fr = exported(figma, '260717_Hero_FR');
+  assert.equal(fr.fontSize, 13);
+  assert.match(warningFor(done, 'FR'), /testo adattato 20px → 13px \(-35%, .*\); su 3 righe invece di 2, ma dentro il box$/);
+
+  // ES: neanche a -40% sta nel box; resta come nel master e l'avviso dice quanto servirebbe.
+  const es = exported(figma, '260717_Hero_ES');
+  assert.equal(es.fontSize, 20);
+  assert.deepEqual({ ...es.lineHeight }, { unit: 'PIXELS', value: 24 });
+  assert.match(warningFor(done, 'ES'), /non adattato, per stare nel box servirebbe \d+px \(-\d+%\), oltre il limite -40%, minimo 10px; resta a 20px/);
+
+  assert.ok(done.warnings.some(item => /^Adattamento testo: 3 livelli controllati, 2 adattati, 1 oltre il limite/.test(item)), done.warnings.join('\n'));
+  assert.equal(figma.currentPage.children.filter(node => node.type === 'TEXT').length, 0, 'nessun testo di prova rimasto sulla pagina');
+});
+
+test('Adattamento testo: un testo auto-height con una riga in più che non tocca nulla resta com\'è', async () => {
+  const { figma, sourceFrame, messages } = fitHarness({ autoHeight: true });
+  sourceFrame.children.pop();
+  sourceFrame.height = 400;
+  await figma.ui.onmessage(fitRequest(sourceFrame.id, true));
+  const done = messages.at(-1);
+  assert.equal(done.kind, 'done', done.message);
+  // DE torna a 2 righe a 19px (entro -20%); FR non ci torna, ma a 20px sta nel frame senza toccare altri livelli.
+  assert.equal(exported(figma, '260717_Hero_DE').fontSize, 19);
+  assert.equal(exported(figma, '260717_Hero_FR').fontSize, 20);
+  assert.match(warningFor(done, 'FR'), /resta a 20px su \d righe invece di 2: sta nel box senza toccare altri livelli/);
+});
+
+test('Adattamento testo spento: export identici a prima, nessun avviso di adattamento', async () => {
+  const { figma, sourceFrame, messages } = fitHarness();
+  await figma.ui.onmessage(fitRequest(sourceFrame.id, false));
+  const done = messages.at(-1);
+  assert.equal(done.kind, 'done', done.message);
+  assert.equal(exported(figma, '260717_Hero_DE').fontSize, 20);
+  assert.equal(exported(figma, '260717_Hero_FR').fontSize, 20);
+  assert.ok(!done.warnings.some(item => /adatta/i.test(item)), done.warnings.join('\n'));
 });

@@ -18,6 +18,8 @@ export type UiState = {
   pageMode?: ExportPageMode;
   // Id dei frame senza testi che il designer ha scelto di copiare in ogni lingua.
   translateTextless?: string[];
+  // Casella "Adatta i testi lunghi" (presente dai plugin che conoscono l'Adattamento testo).
+  fitText?: boolean;
   targets: string[];
   primary: string;
 };

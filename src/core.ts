@@ -372,3 +372,47 @@ export function validateRows(rows: TranslationRow[], frames: FrameInfo[], target
   if (active === 0 && frames.some(frame => frame.textLayers.length)) errors.push('Attiva almeno una riga nella colonna Traduci');
   return [...new Set(errors)];
 }
+
+// ---------- Adattamento testo ----------
+// Riduzione del font-size di un livello tradotto perché resti nelle righe del master e dentro il suo box.
+// Entro maxReduction si cerca di tornare alle righe del master; se non basta, fino a boxReduction si accettano
+// righe in più purché il testo resti nel box e non tocchi livelli che il master non toccava.
+
+export const TEXT_FIT_LIMITS = { maxReduction: 0.2, boxReduction: 0.4, minSize: 10 } as const;
+export type TextFitLimits = { maxReduction: number; minSize: number };
+// collisions: indici dei livelli fratelli (stesso genitore) che il testo tocca.
+export type TextMeasure = { lines: number; overflow: boolean; collisions?: number[] };
+export type SpacingValue = { unit: 'PIXELS' | 'PERCENT'; value: number } | { unit: 'AUTO' };
+
+// Fuori dal box quando il master ci stava, o sopra un livello che il master non toccava.
+export function outsideTextBox(current: TextMeasure, master: TextMeasure): boolean {
+  if (current.overflow && !master.overflow) return true;
+  const touched = new Set(master.collisions ?? []);
+  return (current.collisions ?? []).some(index => !touched.has(index));
+}
+
+// Si interviene se la traduzione va su più righe del master o se esce dal box.
+export function needsTextFit(current: TextMeasure, master: TextMeasure): boolean {
+  return current.lines > master.lines || outsideTextBox(current, master);
+}
+
+// Dimensioni da provare, dalla più grande alla più piccola, a passi di 1px: mai oltre il limite percentuale né sotto il minimo.
+export function textFitSizes(size: number, limits: TextFitLimits = TEXT_FIT_LIMITS): number[] {
+  const floor = Math.max(limits.minSize, size * (1 - limits.maxReduction));
+  const sizes: number[] = [];
+  for (let next = Math.ceil(size) - 1; next >= Math.ceil(floor - 1e-9); next--) sizes.push(next);
+  return sizes;
+}
+
+// Interlinea e spaziatura in px seguono il font; in % o AUTO lo seguono già da sole.
+export function scaleSpacing<T extends SpacingValue>(spacing: T, factor: number, step: number): T {
+  if (spacing.unit !== 'PIXELS') return spacing;
+  return { ...spacing, value: Math.round(spacing.value * factor / step) * step };
+}
+
+// Righe di un testo che va a capo: prima riga, poi un incremento per riga; tra un paragrafo e l'altro c'è la spaziatura paragrafo.
+export function linesFromHeight(height: number, firstLine: number, lineStep: number, paragraphs: number, paragraphSpacing: number): number {
+  if (lineStep <= 0) return Math.max(1, paragraphs);
+  const extra = height - firstLine - Math.max(0, paragraphs - 1) * paragraphSpacing;
+  return Math.max(1, 1 + Math.round(extra / lineStep));
+}

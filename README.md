@@ -35,6 +35,10 @@ Se l'intestazione dice **Agente in uso da un altro plugin**, il plugin è aperto
 
 **Aggiornare:** scarica la nuova release, sostituisci la cartella del plugin con quella nuova e fai di nuovo doppio clic sul file `.mcpb`. Aggiorna sempre tutti e due insieme: un server di una versione precedente non riesce a collegarsi se è già attivo quello nuovo.
 
+#### Novità della 1.0.9
+
+- **Adatta i testi lunghi** (prototipo, spento di default). Se una traduzione va su più righe del MASTER, esce dal suo box o finisce sopra un altro livello, il plugin ne riduce il font-size. Dettagli in *Creazione degli export*. In modalità agente: parametro `fit_text` di `generate_exports`.
+
 #### Novità della 1.0.8
 
 Correzioni alla 1.0.7, consigliato aggiornare:
@@ -151,6 +155,8 @@ I frame creati sono modificabili. In **Dove creare gli export** scegli tra la pa
 
 Con **Organizza gli export in section** scegli tra **una section per ogni lingua o variante** (`en/`, `en_gb/`), **varianti nella section della lingua base** (`en/` contiene EN ed EN_GB) e **una sola section con nome personalizzato**, che contiene tutte le lingue in colonne (una riga per frame). Le section per lingua hanno nomi minuscoli con `/` finale. Tutte vengono riutilizzate nelle generazioni successive se nella pagina ne esiste già una con lo stesso nome, e si allargano per contenere le varianti aggiunte. Le section create dal plugin hanno il fill `#444444`; quelle già presenti e riusate mantengono il loro colore. Nella pagina dei frame una section omonima che contiene i frame sorgente non viene usata: il plugin chiede un altro nome.
 
+**Adatta i testi lunghi** (prototipo, spenta di default) attiva l'*Adattamento testo*. Se una traduzione va su più righe del livello nel MASTER, esce dal suo box o finisce sopra un altro livello (per esempio il sottotitolo), il plugin ne riduce il font-size di 1px alla volta. Prima scende fino al -20% cercando di tornare alle righe del MASTER. Se non basta, scende fino al -40% e accetta righe in più, purché il testo stia nel box senza toccare altri livelli. Non scende mai sotto 10px, e interlinea e spaziatura in px scalano insieme al font. Il MASTER non si tocca, e ogni livello di ogni export si adatta da solo. Se nemmeno così basta, il testo resta com'è e l'avviso dice quanto sarebbe servito, per esempio `Hero / headline / IT: non adattato, per stare nel box servirebbe 26px (-46%)…`. Al termine trovi l'elenco dei livelli adattati. Per *fuori dal box* si intende un box di testo fisso che non contiene più la traduzione, oppure un testo che, insieme ai contenitori che si adattano al contenuto (come un bottone in auto-layout), supera il primo contenitore a dimensione fissa o allarga il frame. In modalità agente vale la casella del plugin, oppure il parametro `fit_text` di `generate_exports`.
+
 ### MASTER, sostituzione e versioni
 
 ![Dialogo che propone di sostituire gli export esistenti o creare una nuova versione](docs/screenshots/05-sostituisci-o-versione.png)
@@ -246,7 +252,7 @@ Il server ascolta solo su `127.0.0.1` e rifiuta le connessioni con l'origine di 
 
 - Le celle supportano `<b>`, `<i>`, `<u>` e `<s>`, anche annidati dove Figma può rappresentare la combinazione. Per scrivere un carattere `<` letterale usa `&lt;`; per `&` usa `&amp;`.
 - La formattazione di base del livello viene conservata. I font e le varianti grassetto/corsivo devono essere disponibili in Figma. Differenze di famiglia, dimensione o colore *dentro lo stesso livello* non sono supportate per le righe attive.
-- Il plugin non ridimensiona il testo. Un testo molto più lungo del modello genera un avviso di possibile overflow; controlla visivamente i frame risultanti.
+- Di base il plugin non ridimensiona il testo: un testo molto più lungo del modello genera un avviso di possibile overflow, e i frame risultanti vanno controllati a vista. Con **Adatta i testi lunghi** (prototipo, vedi *Creazione degli export*) riduce invece il font-size delle traduzioni che vanno su più righe del master o escono dal box.
 - La pagina `EXPORT` viene riutilizzata. Una section con nome personalizzato vale per la campagna: a fine sessione l'agente non propone di salvarla nel Profilo brand. Se il file ha raggiunto il limite di pagine del piano Figma, la creazione iniziale di `EXPORT` non sarà possibile.
 - I file PNG/JPG non vengono esportati automaticamente.
 

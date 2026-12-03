@@ -629,9 +629,11 @@ export function createMcpServer(deps: {
       page: z.enum(['export', 'source']).optional()
         .describe('Dove creare gli export: export = pagina EXPORT (creata se manca), source = stessa pagina dei frame selezionati, a destra del contenuto'),
       translate_textless: z.array(z.string()).optional()
-        .describe('Frame senza livelli di testo (asset solo immagine) da copiare comunque in ogni lingua, per nome o id; gli altri senza testo non vengono esportati. [] = nessuno')
+        .describe('Frame senza livelli di testo (asset solo immagine) da copiare comunque in ogni lingua, per nome o id; gli altri senza testo non vengono esportati. [] = nessuno'),
+      fit_text: z.boolean().optional()
+        .describe('Adattamento testo: riduce il font-size delle traduzioni che vanno su più righe del master o escono dal box (fino a -20% per tornare alle righe del master, poi fino a -40% per stare nel box con righe in più; mai sotto 10px). Default: la casella "Adatta i testi lunghi" del plugin, altrimenti spento')
     },
-    async ({ languages, on_conflict, language_suffix, section_mode, section_name, page: requestedPage, translate_textless }) => {
+    async ({ languages, on_conflict, language_suffix, section_mode, section_name, page: requestedPage, translate_textless, fit_text }) => {
       const brand = session.brand;
       const excel = requireExcel();
       const frames = session.selection;
@@ -771,9 +773,10 @@ export function createMcpServer(deps: {
         };
       }
       const replace = on_conflict === 'replace' && plan.replacements.length > 0;
+      const fitText = fit_text ?? ui?.fitText ?? false;
       const result = await deps.bridge.request<{ names: string[]; warnings: string[]; page?: string }>('generate', {
         kind: 'generate', ...base, rows,
-        sectionMode, sectionName,
+        sectionMode, sectionName, fitText,
         collisionMode: replace ? 'replace' : 'version',
         confirmedReplacementIds: replace ? plan.replacements.map(item => item.id) : []
       }, 300_000);
@@ -785,7 +788,7 @@ export function createMcpServer(deps: {
         status: 'done', created: result.names, page: result.page ?? null, fallbackCells: fallbacks, warnings: result.warnings,
         usedSettings: {
           source: fromPlugin ? 'plugin' : brand ? 'profilo brand' : 'default', nameTemplate: naming.template, languageSuffix: suffix,
-          baseNames: base.baseNames, sectionMode, ...(sectionName ? { sectionName } : {}), page,
+          baseNames: base.baseNames, sectionMode, ...(sectionName ? { sectionName } : {}), page, fitText,
           ...(textless.length ? { textlessCopied: textless.filter(frame => base.translateTextless.includes(frame.id)).map(frame => frameLabel(frame)) } : {})
         },
         profileSuggestion: differences.length

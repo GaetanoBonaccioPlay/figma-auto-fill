@@ -24,6 +24,7 @@ type GenerateRequest = {
   primary: string; baseNames: Record<string, string>; naming: NamingOptions;
   collisionMode: 'replace' | 'version'; confirmedReplacementIds: string[];
   sectionMode: ExportSectionMode; sectionName: string; pageMode: ExportPageMode; translateTextless: string[];
+  fitText: boolean;
 };
 
 const element = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -1042,6 +1043,7 @@ element('generate').addEventListener('click', () => {
     sectionName: sectionName(),
     pageMode: pageMode(),
     translateTextless: textlessToTranslate(),
+    fitText: fitText(),
     collisionMode: 'version',
     confirmedReplacementIds: []
   };
@@ -1097,6 +1099,10 @@ function sectionMode(): ExportSectionMode {
 
 function sectionName(): string {
   return sectionMode() === 'custom' ? element<HTMLInputElement>('section-name').value.trim() : '';
+}
+
+function fitText(): boolean {
+  return element<HTMLInputElement>('fit-text').checked;
 }
 
 function pageMode(): ExportPageMode {
@@ -1383,6 +1389,7 @@ startAgentBridge((connected, status) => {
   sectionName: sectionName(),
   pageMode: pageMode(),
   translateTextless: textlessToTranslate(),
+  fitText: fitText(),
   targets: [...state.targets],
   primary: state.primary
 }));

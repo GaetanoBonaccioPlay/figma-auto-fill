@@ -71,3 +71,7 @@ _Avoid_: traduzione automatica, auto-translate
 **Abbinamento confermato**:
 Un abbinamento approvato dall'utente e ricordato nel Profilo brand, così da risultare esatto nelle sessioni successive.
 _Avoid_: mapping salvato, cache
+
+**Adattamento testo**:
+La riduzione automatica del font-size di un livello tradotto perché resti nelle righe del livello nel MASTER e dentro il suo box. Se le righe del MASTER non si raggiungono, basta che il testo resti nel box senza toccare altri livelli, entro un limite più ampio. Riguarda solo le lingue diverse dalla principale e un livello alla volta.
+_Avoid_: auto-fit, shrink, resize, riduzione font

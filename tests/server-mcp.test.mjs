@@ -461,8 +461,16 @@ test('usa modello del nome, nome base e section compilati nel plugin, non i defa
       assert.deepEqual(state.generated.naming, { template: '{Data}_{Nome}-{Lingua}-{Paese}', start: 3, date: '261109', shortLanguages: [] });
       assert.deepEqual(state.generated.baseNames, { '1:1': 'Hero' });
       assert.equal(state.generated.sectionMode, 'base');
-      assert.deepEqual(done.usedSettings, { source: 'plugin', nameTemplate: '{Data}_{Nome}-{Lingua}-{Paese}', languageSuffix: 'lang', baseNames: { '1:1': 'Hero' }, sectionMode: 'base', page: 'export' });
+      assert.deepEqual(done.usedSettings, { source: 'plugin', nameTemplate: '{Data}_{Nome}-{Lingua}-{Paese}', languageSuffix: 'lang', baseNames: { '1:1': 'Hero' }, sectionMode: 'base', page: 'export', fitText: false });
       assert.equal(state.generated.pageMode, 'export');
+      assert.equal(state.generated.fitText, false, 'Adattamento testo spento se né il plugin né l\'agente lo chiedono');
+      state.ui.fitText = true;
+      const fitted = (await env.call('generate_exports', { page: 'export', section_mode: 'base', on_conflict: 'version' })).data;
+      assert.equal(state.generated.fitText, true, 'vale la casella "Adatta i testi lunghi" del plugin');
+      assert.equal(fitted.usedSettings.fitText, true);
+      await env.call('generate_exports', { page: 'export', section_mode: 'base', on_conflict: 'version', fit_text: false });
+      assert.equal(state.generated.fitText, false, 'fit_text esplicito batte il plugin');
+      delete state.ui.fitText;
 
       // section unica: senza nome lo chiede, ma se il designer l'ha già scritto nel plugin usa quello
       state.ui.pageMode = 'source';

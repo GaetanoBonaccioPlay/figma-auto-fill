@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeLanguage, detectSourceLanguage, stripLanguageSuffix,
-  outputName, outputGroupNames, renderOutputName, shortLanguages, namingErrors, aspectRatio, parseMarkup, escapeMarkup, resolveValue, validateRows, orderRowsByFrames, rowsFromFrames, uniqueKeys
+  outputName, outputGroupNames, renderOutputName, shortLanguages, namingErrors, aspectRatio, parseMarkup, escapeMarkup, resolveValue, validateRows, orderRowsByFrames, rowsFromFrames, uniqueKeys,
+  needsTextFit, outsideTextBox, textFitSizes, scaleSpacing, linesFromHeight
 } from '../dist/core.mjs';
 
 test('normalizza le lingue e separa solo il suffisso finale', () => {
@@ -140,4 +141,41 @@ test('suffisso Lang: il paese si toglie solo se la lingua non ha altre varianti 
   assert.equal(renderOutputName(context, 'EN_US', naming), 'hero_EN_US');
   assert.equal(renderOutputName(context, 'EN_GB', { ...naming, template: '{Nome}-{Lingua}-{Paese}' }), 'hero-en');
   assert.equal(renderOutputName(context, 'EN_GB', { ...naming, shortLanguages: undefined }), 'hero_EN_GB', 'senza scelta resta il codice completo');
+});
+
+test('Adattamento testo: interviene con più righe del master o fuori dal box, mai su un testo più corto', () => {
+  assert.equal(needsTextFit({ lines: 3, overflow: false }, { lines: 2, overflow: false }), true);
+  assert.equal(needsTextFit({ lines: 1, overflow: false }, { lines: 2, overflow: false }), false);
+  assert.equal(needsTextFit({ lines: 2, overflow: true }, { lines: 2, overflow: false }), true);
+  assert.equal(needsTextFit({ lines: 2, overflow: true }, { lines: 2, overflow: true }), false, 'il master usciva già dal box: conta solo il numero di righe');
+});
+
+test('Adattamento testo: fuori dal box anche quando tocca un livello che il master non toccava', () => {
+  const master = { lines: 2, overflow: false, collisions: [0] };
+  assert.equal(outsideTextBox({ lines: 3, overflow: false, collisions: [0] }, master), false, 'lo sfondo lo toccava già il master');
+  assert.equal(outsideTextBox({ lines: 3, overflow: false, collisions: [0, 2] }, master), true, 'il sottotitolo no');
+  assert.equal(needsTextFit({ lines: 2, overflow: false, collisions: [0, 2] }, master), true);
+});
+
+test('Adattamento testo: passi di 1px fino al -20%, mai sotto 10px', () => {
+  assert.deepEqual(textFitSizes(48), [47, 46, 45, 44, 43, 42, 41, 40, 39]);
+  assert.deepEqual(textFitSizes(12), [11, 10]);
+  assert.deepEqual(textFitSizes(10), []);
+  assert.deepEqual(textFitSizes(15.5), [15, 14, 13]);
+  assert.deepEqual(textFitSizes(20, { maxReduction: 0.5, minSize: 1 }).at(-1), 10);
+});
+
+test('Adattamento testo: interlinea e spaziatura in px scalano con il font, % e AUTO no', () => {
+  assert.deepEqual(scaleSpacing({ unit: 'PIXELS', value: 52 }, 40 / 48, 0.5), { unit: 'PIXELS', value: 43.5 });
+  assert.deepEqual(scaleSpacing({ unit: 'PERCENT', value: 120 }, 0.8, 0.5), { unit: 'PERCENT', value: 120 });
+  assert.deepEqual(scaleSpacing({ unit: 'AUTO' }, 0.8, 0.5), { unit: 'AUTO' });
+});
+
+test('Adattamento testo: righe dall\'altezza, con prima riga, incremento e spaziatura paragrafo', () => {
+  assert.equal(linesFromHeight(24, 24, 24, 1, 0), 1);
+  assert.equal(linesFromHeight(72, 24, 24, 1, 0), 3);
+  // leading trim: la prima riga è più bassa delle successive
+  assert.equal(linesFromHeight(16 + 24 * 2, 16, 24, 1, 0), 3);
+  // due paragrafi con 10px tra l'uno e l'altro
+  assert.equal(linesFromHeight(24 * 2 + 10, 24, 24, 2, 10), 2);
 });

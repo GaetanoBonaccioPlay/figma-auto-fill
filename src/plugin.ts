@@ -1,6 +1,7 @@
 import {
   DEFAULT_NAMING, escapeMarkup, frameLabels, namingErrors, normalizeLanguage, outputName, outputGroupNames,
   parseMarkup, resolveValue, stripLanguageSuffix, uniqueKeys, validateRows,
+  TEXT_FIT_LIMITS, linesFromHeight, needsTextFit, outsideTextBox, scaleSpacing, textFitSizes, type TextMeasure,
   type ExportPageMode, type ExportSectionMode, type FrameInfo, type MarkedSegment, type NameContext, type NamingOptions, type TranslationRow
 } from './core';
 import { DEFAULT_LANGUAGE_SETTINGS, readLanguageSettings, type LanguageSettings } from './language-catalog';
@@ -25,6 +26,8 @@ type GenerateRequest = {
   // Frame senza livelli di testo (asset solo immagine) da copiare comunque in ogni lingua; gli altri senza testo si saltano.
   // Assente (client precedenti) = si copiano tutti, come prima.
   translateTextless?: string[];
+  // Adattamento testo: riduce il font-size delle traduzioni che vanno su più righe del master o escono dal box.
+  fitText?: boolean;
   collisionMode: 'replace' | 'version';
   confirmedReplacementIds: string[];
 };
@@ -441,6 +444,235 @@ function applyUpdate(node: TextNode, update: PreparedUpdate): void {
   }
 }
 
+// ---------- Adattamento testo ----------
+// Figma non dice su quante righe va un testo: si ricava dall'altezza naturale del livello, dall'altezza della
+// prima riga e dall'incremento per riga, misurati su un testo di prova con lo stesso stile.
+
+type LineMetrics = { first: number; step: number };
+type FitResult =
+  | { status: 'ok' }
+  // after: misura alla nuova dimensione; con più righe del master il testo sta comunque nel box.
+  | { status: 'fitted'; from: number; to: number; before: TextMeasure; after: TextMeasure; master: TextMeasure }
+  // Più righe del master alla dimensione originale, ma dentro il box e senza toccare altri livelli: non serve ridurre.
+  | { status: 'more-lines'; size: number; before: TextMeasure; master: TextMeasure }
+  | { status: 'limit'; size: number; needed: number | null; before: TextMeasure; master: TextMeasure }
+  | { status: 'skipped'; reason: string };
+const FIT_TOLERANCE = 0.5;
+
+function lineMetrics(node: TextNode, cache: Map<string, LineMetrics>): LineMetrics | null {
+  if (!node.characters || node.fontSize === figma.mixed) return null;
+  const font = node.getRangeFontName(0, 1) as FontName;
+  const lineHeight = node.getRangeLineHeight(0, 1) as LineHeight;
+  const letterSpacing = node.getRangeLetterSpacing(0, 1) as LetterSpacing;
+  const leadingTrim = node.leadingTrim;
+  const key = JSON.stringify([font, node.fontSize, lineHeight, letterSpacing, leadingTrim === figma.mixed ? 'mixed' : leadingTrim]);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const probe = figma.createText();
+  try {
+    probe.fontName = font;
+    probe.fontSize = node.fontSize;
+    probe.lineHeight = lineHeight;
+    probe.letterSpacing = letterSpacing;
+    if (leadingTrim !== figma.mixed) probe.leadingTrim = leadingTrim;
+    probe.textAutoResize = 'WIDTH_AND_HEIGHT';
+    probe.characters = 'H';
+    const first = probe.height;
+    const width = probe.width;
+    // Due parole in una larghezza da una sola lettera: vanno per forza su due righe dello stesso paragrafo.
+    probe.characters = 'H H';
+    probe.resize(width + FIT_TOLERANCE, Math.max(probe.height, 0.01));
+    probe.textAutoResize = 'HEIGHT';
+    const metrics = { first, step: probe.height - first };
+    cache.set(key, metrics);
+    return metrics;
+  } finally {
+    probe.remove();
+  }
+}
+
+// Altezza del testo senza troncamento e senza box fisso, alla larghezza attuale del livello. Si misura su una copia
+// fuori dal frame, così il livello e l'auto-layout che lo contiene non cambiano.
+function naturalHeight(node: TextNode): number {
+  const copy = node.clone();
+  figma.currentPage.appendChild(copy);
+  try {
+    if (copy.textTruncation !== 'DISABLED') copy.textTruncation = 'DISABLED';
+    if (copy.textAutoResize !== 'WIDTH_AND_HEIGHT') {
+      copy.resize(Math.max(node.width, 0.01), Math.max(copy.height, 0.01));
+      copy.textAutoResize = 'HEIGHT';
+    }
+    return copy.height;
+  } finally {
+    copy.remove();
+  }
+}
+
+type SizingAxis = 'layoutSizingHorizontal' | 'layoutSizingVertical';
+
+// Un contenitore che si adatta al contenuto (gruppo o auto-layout "hug" nell'asse in cui il testo cresce) cresce con il testo.
+function hugs(node: BaseNode, axis: SizingAxis): boolean {
+  if (node.type === 'GROUP') return true;
+  if (!('layoutMode' in node) || node.layoutMode === 'NONE') return false;
+  return (node as FrameNode)[axis] === 'HUG';
+}
+
+function outside(inner: Rect | null, outer: Rect): boolean {
+  if (!inner) return false;
+  return inner.x < outer.x - FIT_TOLERANCE || inner.y < outer.y - FIT_TOLERANCE
+    || inner.x + inner.width > outer.x + outer.width + FIT_TOLERANCE
+    || inner.y + inner.height > outer.y + outer.height + FIT_TOLERANCE;
+}
+
+// Fuori dal box: un box fisso che non contiene il testo, oppure il testo (con i contenitori che crescono con lui)
+// supera il primo contenitore a dimensione fissa. Se cresce l'intero frame export, conta il confronto con il master.
+function boxOverflow(node: TextNode, height: number, frame: FrameNode, reference: FrameNode): boolean {
+  // TRUNCATE è la vecchia forma di un box fisso con i puntini.
+  const fixedBox = node.textAutoResize === 'NONE' || node.textAutoResize === 'TRUNCATE';
+  if (fixedBox || node.textTruncation === 'ENDING') {
+    if (height > node.height + FIT_TOLERANCE) return true;
+    if (fixedBox) return false;
+  }
+  const axis: SizingAxis = node.textAutoResize === 'WIDTH_AND_HEIGHT' ? 'layoutSizingHorizontal' : 'layoutSizingVertical';
+  let element: SceneNode = node;
+  while (element.parent && element.parent !== frame && element.parent.type !== 'PAGE' && hugs(element.parent, axis)) {
+    element = element.parent as SceneNode;
+  }
+  const container = element.parent;
+  if (!container || container.type === 'PAGE' || container.type === 'DOCUMENT') return false;
+  if (container === frame && hugs(frame, axis)) {
+    return frame.width > reference.width + FIT_TOLERANCE || frame.height > reference.height + FIT_TOLERANCE;
+  }
+  const box = (container as SceneNode).absoluteBoundingBox;
+  if (!box) return false;
+  // In un auto-layout fisso il testo che cresce spinge fuori anche i fratelli.
+  const autoLayout = 'layoutMode' in container && container.layoutMode !== 'NONE';
+  const children = autoLayout
+    ? (container as FrameNode).children.filter(child => child.visible && !('layoutPositioning' in child && child.layoutPositioning === 'ABSOLUTE'))
+    : [element];
+  return children.some(child => outside(child.absoluteBoundingBox, box));
+}
+
+function intersects(a: Rect, b: Rect | null): boolean {
+  if (!b) return false;
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > FIT_TOLERANCE && height > FIT_TOLERANCE;
+}
+
+// Livelli fratelli che il testo tocca, con l'ingombro reale: un box fisso che non contiene la traduzione la lascia
+// sbordare (in basso, in alto o da entrambe le parti secondo l'allineamento verticale). In auto-layout i fratelli
+// non si sovrappongono ma vengono spinti: lì conta il controllo sul contenitore.
+function textCollisions(node: TextNode, height: number): number[] {
+  const parent = node.parent;
+  if (!parent || parent.type === 'PAGE' || parent.type === 'DOCUMENT' || !('children' in parent)) return [];
+  if ('layoutMode' in parent && parent.layoutMode !== 'NONE') return [];
+  const box = node.absoluteBoundingBox;
+  if (!box) return [];
+  const visible = Math.max(box.height, height);
+  const shift = node.textAlignVertical === 'BOTTOM' ? visible - box.height : node.textAlignVertical === 'CENTER' ? (visible - box.height) / 2 : 0;
+  const area = { x: box.x, y: box.y - shift, width: box.width, height: visible };
+  return (parent.children as readonly SceneNode[]).flatMap((child, index) =>
+    child !== node && child.visible && intersects(area, child.absoluteBoundingBox) ? [index] : []);
+}
+
+function measureText(node: TextNode, frame: FrameNode, reference: FrameNode, cache: Map<string, LineMetrics>): TextMeasure | null {
+  const metrics = lineMetrics(node, cache);
+  if (!metrics) return null;
+  const height = naturalHeight(node);
+  const paragraphs = node.characters.split('\n').length;
+  const paragraphSpacing = node.paragraphSpacing === figma.mixed ? 0 : node.paragraphSpacing;
+  return {
+    lines: linesFromHeight(height, metrics.first, metrics.step, paragraphs, paragraphSpacing),
+    overflow: boxOverflow(node, height, frame, reference),
+    collisions: textCollisions(node, height)
+  };
+}
+
+function applyTextSize(node: TextNode, size: number, original: { size: number; lineHeight: LineHeight; letterSpacing: LetterSpacing }): void {
+  const factor = size / original.size;
+  node.fontSize = size;
+  node.lineHeight = scaleSpacing(original.lineHeight, factor, 0.5);
+  node.letterSpacing = scaleSpacing(original.letterSpacing, factor, 0.01);
+}
+
+// Riduce il font-size del livello tradotto in due tempi: entro -20% cerca la dimensione più grande che torna alle righe
+// del master; se non c'è, fino a -40% la più grande che resta nel box senza toccare altri livelli, anche con righe in più.
+// Se non basta il livello resta come nel master, e si cerca solo quanto sarebbe servito (fino a -60%) per l'avviso.
+function fitText(node: TextNode, master: TextMeasure, frame: FrameNode, reference: FrameNode, cache: Map<string, LineMetrics>): FitResult {
+  if (node.fontSize === figma.mixed) return { status: 'skipped', reason: 'dimensioni diverse nello stesso livello' };
+  if (node.lineHeight === figma.mixed || node.letterSpacing === figma.mixed) return { status: 'skipped', reason: 'interlinea o spaziatura diverse nello stesso livello' };
+  const before = measureText(node, frame, reference, cache);
+  if (!before) return { status: 'skipped', reason: 'testo vuoto' };
+  if (!needsTextFit(before, master)) return { status: 'ok' };
+  const original = { size: node.fontSize, lineHeight: node.lineHeight, letterSpacing: node.letterSpacing };
+  const measures = new Map<number, TextMeasure | null>([[original.size, before]]);
+  const measureAt = (size: number): TextMeasure | null => {
+    if (!measures.has(size)) {
+      applyTextSize(node, size, original);
+      measures.set(size, measureText(node, frame, reference, cache));
+    }
+    return measures.get(size)!;
+  };
+  const settle = (size: number): void => {
+    if (size === original.size) {
+      node.fontSize = original.size;
+      node.lineHeight = original.lineHeight;
+      node.letterSpacing = original.letterSpacing;
+    } else applyTextSize(node, size, original);
+  };
+  const { minSize, boxReduction } = TEXT_FIT_LIMITS;
+  for (const size of textFitSizes(original.size)) {
+    const after = measureAt(size);
+    if (after && !needsTextFit(after, master)) { settle(size); return { status: 'fitted', from: original.size, to: size, before, after, master }; }
+  }
+  const inBox = (size: number): boolean => {
+    const after = measureAt(size);
+    return Boolean(after && !outsideTextBox(after, master));
+  };
+  if (inBox(original.size)) { settle(original.size); return { status: 'more-lines', size: original.size, before, master }; }
+  const boxSizes = textFitSizes(original.size, { maxReduction: boxReduction, minSize });
+  for (const size of boxSizes) {
+    if (inBox(size)) { settle(size); return { status: 'fitted', from: original.size, to: size, before, after: measureAt(size)!, master }; }
+  }
+  let needed: number | null = null;
+  for (const size of textFitSizes(original.size, { maxReduction: 0.6, minSize: 1 }).filter(size => !boxSizes.includes(size))) {
+    if (inBox(size)) { needed = size; break; }
+  }
+  settle(original.size);
+  return { status: 'limit', size: original.size, needed, before, master };
+}
+
+function lines(count: number): string {
+  return `${count} ${count === 1 ? 'riga' : 'righe'}`;
+}
+
+function describeMeasure(before: TextMeasure, master: TextMeasure): string {
+  const outside = before.overflow && !master.overflow;
+  const touches = (before.collisions ?? []).some(index => !(master.collisions ?? []).includes(index));
+  const problems = [outside ? 'fuori dal box' : '', touches ? 'sopra altri livelli' : ''].filter(Boolean).join(' e ');
+  return `master ${lines(master.lines)}, traduzione ${lines(before.lines)}${problems ? ` e ${problems}` : ''}`;
+}
+
+function fitWarning(result: FitResult): string | null {
+  const px = (value: number) => `${Math.round(value * 100) / 100}px`;
+  const percent = (from: number, to: number) => `-${Math.round((1 - to / from) * 100)}%`;
+  if (result.status === 'skipped') return `adattamento saltato: ${result.reason}`;
+  if (result.status === 'more-lines') {
+    return `resta a ${px(result.size)} su ${lines(result.before.lines)} invece di ${result.master.lines}: sta nel box senza toccare altri livelli`;
+  }
+  if (result.status === 'fitted') {
+    const extra = result.after.lines > result.master.lines
+      ? `; su ${lines(result.after.lines)} invece di ${result.master.lines}, ma dentro il box` : '';
+    return `testo adattato ${px(result.from)} → ${px(result.to)} (${percent(result.from, result.to)}, ${describeMeasure(result.before, result.master)})${extra}`;
+  }
+  if (result.status !== 'limit') return null;
+  const limit = `limite -${Math.round(TEXT_FIT_LIMITS.boxReduction * 100)}%, minimo ${TEXT_FIT_LIMITS.minSize}px`;
+  const needed = result.needed === null ? 'per stare nel box servirebbe oltre il -60%'
+    : `per stare nel box servirebbe ${px(result.needed)} (${percent(result.size, result.needed)})`;
+  return `non adattato, ${needed}, oltre il ${limit}; resta a ${px(result.size)} (${describeMeasure(result.before, result.master)})`;
+}
+
 // ordered: l'ordine deve essere quello dell'anteprima. Spostare un frame non avvisa la UI, ma cambia l'ordine del canvas:
 // le righe dei frame con lo stesso nome ("Banner (1)", "Banner (2)") finirebbero sul frame sbagliato.
 function selectedForRequest(frameIds: string[], ordered = true): FrameNode[] {
@@ -602,6 +834,11 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
   const activeRows = request.rows.filter(row => row.translate);
   const available = (await figma.listAvailableFontsAsync()).map(font => font.fontName);
   const loaded = new Set<string>();
+  // Il testo di prova dell'Adattamento testo nasce in Inter Regular: va caricato prima di cambiarne il font.
+  if (request.fitText) {
+    try { await figma.loadFontAsync({ family: 'Inter', style: 'Regular' }); }
+    catch { /* Senza Inter la misura fallisce sul livello e diventa un avviso, non blocca la generazione. */ }
+  }
   const updates = new Map<string, Map<string, Map<string, PreparedUpdate>>>();
   const keysByNodeId = new Map<string, Map<string, string>>();
   const updateFor = (frame: FrameNode, language: string, original: TextNode): PreparedUpdate | undefined => {
@@ -623,7 +860,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         const resolved = resolveValue(row, language, primary);
         if (resolved.fallback) warnings.push(`${label} / ${row.key} / ${language}: usato ${resolved.sourceLanguage}`);
         const update = await prepareUpdate(node, resolved.markup, available, loaded);
-        if (node.textAutoResize === 'NONE' && update.text.length > node.characters.length * 1.2 + 4) {
+        if (!request.fitText && node.textAutoResize === 'NONE' && update.text.length > node.characters.length * 1.2 + 4) {
           warnings.push(`${label} / ${row.key} / ${language}: verifica possibile overflow`);
         }
         byKey.set(row.key, update);
@@ -632,6 +869,42 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
     }
     updates.set(frame.id, perLanguage);
   }
+
+  // Adattamento testo sulle copie delle lingue, dopo che tutti i loro testi sono stati scritti: il master è il riferimento
+  // e non si tocca. Un errore di misura non blocca la generazione, diventa un avviso sul livello.
+  const lineCache = new Map<string, LineMetrics>();
+  const masterMeasures = new Map<string, TextMeasure | null>();
+  const fitStats = { checked: 0, fitted: 0, limit: 0, ms: 0 };
+  const fitLayers = (frame: FrameNode, master: FrameNode, clone: FrameNode, language: string, originals: TextNode[], copiedTexts: TextNode[]): void => {
+    if (!request.fitText) return;
+    const started = Date.now();
+    const masterTexts = textNodes(master);
+    const label = labels.get(frame.id)!;
+    originals.forEach((original, index) => {
+      if (!updateFor(frame, language, original)) return;
+      const key = keysByNodeId.get(frame.id)!.get(original.id)!;
+      let result: FitResult;
+      try {
+        const id = `${master.id}\u0000${index}`;
+        if (!masterMeasures.has(id)) masterMeasures.set(id, measureText(masterTexts[index], master, master, lineCache));
+        const reference = masterMeasures.get(id);
+        result = reference ? fitText(copiedTexts[index], reference, clone, master, lineCache) : { status: 'skipped', reason: 'testo del master vuoto' };
+      } catch (error) {
+        result = { status: 'skipped', reason: (error as Error).message };
+      }
+      fitStats.checked++;
+      if (result.status === 'fitted') fitStats.fitted++;
+      if (result.status === 'limit') fitStats.limit++;
+      const message = fitWarning(result);
+      if (message) warnings.push(`${label} / ${key} / ${language}: ${message}`);
+    });
+    fitStats.ms += Date.now() - started;
+  };
+  const fitSummary = (): void => {
+    if (request.fitText) {
+      warnings.push(`Adattamento testo: ${fitStats.checked} livelli controllati, ${fitStats.fitted} adattati, ${fitStats.limit} oltre il limite (${fitStats.ms} ms)`);
+    }
+  };
 
   let page = outputPage(pageMode, frames);
   const originalPage = figma.currentPage;
@@ -759,6 +1032,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
             const update = updateFor(frame, language, original);
             if (update) applyUpdate(copiedTexts[index], update);
           });
+          fitLayers(frame, master, clone, language, originals, copiedTexts);
         }
         if (rowY === nextRowY) nextRowY += Math.max(frame.height, master.height) + gap;
       }
@@ -784,6 +1058,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
       figma.viewport.scrollAndZoomIntoView(selectedMasters);
       for (const old of replacements) byId.get(old.id)?.remove();
       for (const master of selectedMasters) rememberSettings(master, sectionMode, sectionName);
+      fitSummary();
       return { names: created.map(node => node.name), warnings, page: pageDone };
     }
     const columnX = new Map(targets.map((language, index) => [language, index * (columnWidth + gap)]));
@@ -844,6 +1119,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
           const update = updateFor(frame, language, original);
           if (update) applyUpdate(copiedTexts[index], update);
         });
+        fitLayers(frame, master, clone, language, originals, copiedTexts);
       }
       if (!existingMaster && !oldMasterNode) nextY += master.height + gap;
     }
@@ -856,6 +1132,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
       if (node) node.remove();
     }
     for (const master of selectedMasters) rememberSettings(master, sectionMode, sectionName);
+    fitSummary();
     return { names: created.map(node => node.name), warnings, page: pageDone };
   } catch (error) {
     for (const node of created) if (!node.removed) node.remove();
