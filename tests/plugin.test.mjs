@@ -24,16 +24,16 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
   const messages = [];
   const loadedFonts = [];
   const storage = new Map();
+  // Stili di testo del documento: impostare una proprietà dello stile sul livello lo stacca, come in Figma.
+  const styles = new Map();
+  const STYLE_PROPS = ['fontName', 'fontSize', 'lineHeight', 'letterSpacing', 'textDecoration'];
   class Text {
     type = 'TEXT';
     removed = false;
     textAutoResize = 'NONE';
-    textDecoration = 'NONE';
+    textStyleId = '';
+    _style = { textDecoration: 'NONE', fontName: { family: 'Inter', style: 'Regular' }, fontSize: 24, lineHeight: { unit: 'AUTO' }, letterSpacing: { unit: 'PERCENT', value: 0 } };
     hasMissingFont = false;
-    fontName = { family: 'Inter', style: 'Regular' };
-    fontSize = 24;
-    lineHeight = { unit: 'AUTO' };
-    letterSpacing = { unit: 'PERCENT', value: 0 };
     leadingTrim = 'NONE';
     paragraphSpacing = 0;
     textTruncation = 'DISABLED';
@@ -79,25 +79,43 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
     resize(width, height) { this._width = width; this._height = height; }
     clone() {
       const copy = new Text(this.name, this.characters);
-      for (const key of ['x', 'y', 'textAlignVertical', 'autoRename', 'visible', 'fontName', 'fontSize', 'lineHeight', 'letterSpacing', 'leadingTrim', 'paragraphSpacing', 'textTruncation', 'textAutoResize', '_width', '_height']) copy[key] = this[key];
+      for (const key of ['x', 'y', 'textAlignVertical', 'autoRename', 'visible', 'leadingTrim', 'paragraphSpacing', 'textTruncation', 'textAutoResize', '_width', '_height', 'textStyleId']) copy[key] = this[key];
+      copy._style = { ...this._style };
       copy.pluginData = new Map(this.pluginData);
       return copy;
     }
     getRangeFontName() { return this.fontName; }
+    getRangeTextDecoration() { return this.textDecoration; }
+    getRangeTextStyleId() { return this.textStyleId; }
+    async setRangeTextStyleIdAsync(start, end, id) {
+      if (start !== 0 || end !== this.characters.length) throw new Error('mock: stile solo su tutto il testo');
+      const style = styles.get(id);
+      for (const key of STYLE_PROPS) this._style[key] = style[key];
+      this.textStyleId = id;
+    }
     getRangeLineHeight() { return this.lineHeight; }
     getRangeLetterSpacing() { return this.letterSpacing; }
     getPluginData(key) { return this.pluginData.get(key) ?? ''; }
     setPluginData(key, value) { this.pluginData.set(key, value); }
     getStyledTextSegments() {
-      return [{ characters: this.characters, start: 0, end: this.characters.length, fontName: this.fontName, fontWeight: 400, textDecoration: this.textDecoration, fontSize: this.fontSize, fills: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }] }];
+      return [{ characters: this.characters, start: 0, end: this.characters.length, fontName: this.fontName, textStyleId: this.textStyleId, fontWeight: 400, textDecoration: this.textDecoration, fontSize: this.fontSize, fills: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 } }] }];
     }
     setRangeFontName(start, end, font) {
       if (failOnWrite) throw new Error('Figma write failed');
       this.rangeFonts ??= [];
       this.rangeFonts.push({ start, end, font });
+      if (start === 0 && end === this.characters.length) this.fontName = font;
     }
-    setRangeTextDecoration() {}
+    setRangeTextDecoration(start, end, decoration) {
+      if (start === 0 && end === this.characters.length) this.textDecoration = decoration;
+    }
     remove() { this.removed = true; if (this.parent?.children) this.parent.children = this.parent.children.filter(child => child !== this); }
+  }
+  for (const key of STYLE_PROPS) {
+    Object.defineProperty(Text.prototype, key, {
+      get() { return this._style[key]; },
+      set(value) { this._style[key] = value; this.textStyleId = ''; }
+    });
   }
   // Livello non di testo (per esempio un sottotitolo vettoriale o un'immagine) accanto ai testi del frame.
   class Shape {
@@ -169,6 +187,7 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
     on() {},
     async listAvailableFontsAsync() { return [{ fontName: { family: 'Inter', style: 'Regular' } }, { fontName: { family: 'Inter', style: 'Bold' } }]; },
     async loadFontAsync(font) { loadedFonts.push(font); },
+    async getStyleByIdAsync(id) { return styles.get(id) ?? null; },
     createPage() { const page = new Page(''); this.root.children.push(page); return page; },
     createText() { const text = new Text('', ''); this.currentPage.appendChild(text); return text; },
     createSection() { const section = new Section(); this.currentPage.appendChild(section); return section; },
@@ -181,7 +200,13 @@ function pluginHarness({ existingExport = false, failOnWrite = false, autoRename
   };
   if (existingExport) figma.root.children.push(new Page('EXPORT', [new Frame('260717_Hero_EN', [])]));
   vm.runInNewContext(source, { figma, __html__: '' });
-  return { figma, sourceText, sourceFrame, messages, loadedFonts, storage, Shape };
+  // Collega al testo uno stile con le sue proprietà attuali (più eventuali modifiche).
+  const linkStyle = (text, id, extra = {}) => {
+    styles.set(id, { type: 'TEXT', id, ...Object.fromEntries(STYLE_PROPS.map(key => [key, text[key]])), ...extra });
+    Object.assign(text._style, extra);
+    text.textStyleId = id;
+  };
+  return { figma, sourceText, sourceFrame, messages, loadedFonts, storage, Shape, linkStyle };
 }
 
 function request(frameId) {
@@ -1233,6 +1258,36 @@ test('Adattamento testo: un testo auto-height con una riga in più che non tocca
   assert.equal(exported(figma, '260717_Hero_DE').fontSize, 19);
   assert.equal(exported(figma, '260717_Hero_FR').fontSize, 20);
   assert.match(warningFor(done, 'FR'), /resta a 20px su \d righe invece di 2: sta nel box senza toccare altri livelli/);
+});
+
+test('la traduzione conserva lo stile di testo del livello (e quindi la sua interlinea), anche con grassetti', async () => {
+  const { figma, sourceText, sourceFrame, messages, linkStyle } = pluginHarness();
+  linkStyle(sourceText, 'S:titolo', { lineHeight: { unit: 'PERCENT', value: 90 } });
+  await figma.ui.onmessage(request(sourceFrame.id));
+  const done = messages.at(-1);
+  assert.equal(done.kind, 'done', done.message);
+  const page = figma.root.children.find(node => node.name === 'EXPORT');
+  for (const frame of page.children.filter(node => node.type === 'FRAME')) {
+    const text = frame.children[0];
+    assert.equal(text.textStyleId, 'S:titolo', `${frame.name}: stile staccato`);
+    assert.deepEqual({ ...text.lineHeight }, { unit: 'PERCENT', value: 90 });
+  }
+  assert.equal(sourceText.textStyleId, 'S:titolo', 'il sorgente non si tocca');
+});
+
+test('Adattamento testo: lo stile resta sui livelli che tornano alla dimensione del master, si stacca solo dove la riduce', async () => {
+  const { figma, sourceText, sourceFrame, messages, linkStyle } = fitHarness();
+  linkStyle(sourceText, 'S:titolo');
+  const ES = 'Descubre ahora mismo la nueva colección de otoño e invierno para toda la familia, con descuentos especiales en tienda';
+  await figma.ui.onmessage(fitRequest(sourceFrame.id, true, { ES }));
+  const done = messages.at(-1);
+  assert.equal(done.kind, 'done', done.message);
+  assert.equal(exported(figma, '260717_Hero_EN').textStyleId, 'S:titolo');
+  const es = exported(figma, '260717_Hero_ES');
+  assert.equal(es.fontSize, 20, 'ES non adattato');
+  assert.equal(es.textStyleId, 'S:titolo', 'ES resta come nel master: stile ricollegato dopo le prove');
+  assert.equal(exported(figma, '260717_Hero_DE').fontSize, 19);
+  assert.equal(exported(figma, '260717_Hero_DE').textStyleId, '', 'ridotto: non è più lo stile');
 });
 
 test('Adattamento testo spento: export identici a prima, nessun avviso di adattamento', async () => {

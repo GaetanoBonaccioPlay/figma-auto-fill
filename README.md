@@ -35,6 +35,12 @@ Se l'intestazione dice **Agente in uso da un altro plugin**, il plugin è aperto
 
 **Aggiornare:** scarica la nuova release, sostituisci la cartella del plugin con quella nuova e fai di nuovo doppio clic sul file `.mcpb`. Aggiorna sempre tutti e due insieme: un server di una versione precedente non riesce a collegarsi se è già attivo quello nuovo.
 
+#### Novità della 1.0.10
+
+Correzione, consigliato aggiornare:
+
+- **Stili di testo conservati.** Negli export i livelli tradotti restano collegati al loro stile di testo, con la sua interlinea. Prima il plugin staccava lo stile da ogni testo tradotto. Restano senza stile solo i tratti in grassetto o sottolineati e i livelli che **Adatta i testi lunghi** rimpicciolisce.
+
 #### Novità della 1.0.9
 
 - **Adatta i testi lunghi** (prototipo, spento di default). Se una traduzione va su più righe del MASTER, esce dal suo box o finisce sopra un altro livello, il plugin ne riduce il font-size. Dettagli in *Creazione degli export*. In modalità agente: parametro `fit_text` di `generate_exports`.

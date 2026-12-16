@@ -43,6 +43,8 @@ type PreparedUpdate = {
   text: string;
   baseFont: FontName;
   segments: Array<{ range: MarkedSegment; font: FontName }>;
+  // Stile di testo collegato al testo base del livello ('' se non c'è): va conservato nelle traduzioni.
+  styleId: string;
 };
 
 figma.showUI(__html__, { width: 980, height: 780, themeColors: true });
@@ -411,16 +413,31 @@ function fontForSegment(base: FontName, segment: MarkedSegment, available: FontN
   return preferred ?? candidates[0];
 }
 
+function sameFont(a: FontName | PluginAPI['mixed'], b: FontName): boolean {
+  return a !== figma.mixed && a.family === b.family && a.style === b.style;
+}
+
+// Lo stile di testo del testo base: il primo tratto con il font base (un grassetto locale non ha lo stile del livello).
+function baseStyleId(node: TextNode, baseFont: FontName): string {
+  if (!node.characters) return typeof node.textStyleId === 'string' ? node.textStyleId : '';
+  const segments = node.getStyledTextSegments(['fontName', 'textStyleId']);
+  return (segments.find(segment => sameFont(segment.fontName, baseFont)) ?? segments[0]).textStyleId;
+}
+
 async function prepareUpdate(node: TextNode, markup: string, available: FontName[], loaded: Set<string>): Promise<PreparedUpdate> {
   const baseFont = checkTextStyles(node);
   const parsed = parseMarkup(markup);
   const segments = parsed.segments.map(range => ({ range, font: fontForSegment(baseFont, range, available) }));
+  const styleId = baseStyleId(node, baseFont);
+  const style = styleId ? await figma.getStyleByIdAsync(styleId) : null;
   // Figma requires every font already present in the text node to be loaded
   // before changing its characters, even if the replacement does not use it.
   const needed = [
     ...node.getStyledTextSegments(['fontName']).map(segment => segment.fontName),
     baseFont,
-    ...segments.map(segment => segment.font)
+    ...segments.map(segment => segment.font),
+    // Rimettere lo stile richiede anche il suo font.
+    ...(style?.type === 'TEXT' ? [style.fontName] : [])
   ];
   for (const font of needed) {
     const key = `${font.family}\u0000${font.style}`;
@@ -429,18 +446,30 @@ async function prepareUpdate(node: TextNode, markup: string, available: FontName
     catch { throw new Error(`Font non disponibile: ${font.family} ${font.style}`); }
     loaded.add(key);
   }
-  return { text: parsed.text, baseFont, segments };
+  return { text: parsed.text, baseFont, segments, styleId: style?.type === 'TEXT' ? styleId : '' };
 }
 
-function applyUpdate(node: TextNode, update: PreparedUpdate): void {
+// Figma stacca lo stile di testo appena si imposta una proprietà che lo stile definisce (font, sottolineatura, interlinea...),
+// anche con lo stesso valore: si imposta solo ciò che cambia, e il testo base riprende lo stile del master.
+async function applyUpdate(node: TextNode, update: PreparedUpdate): Promise<void> {
   node.characters = update.text;
-  node.fontName = update.baseFont;
-  node.textDecoration = 'NONE';
+  const end = node.characters.length;
+  if (!end) {
+    if (!sameFont(node.fontName, update.baseFont)) node.fontName = update.baseFont;
+    if (node.textDecoration !== 'NONE') node.textDecoration = 'NONE';
+    return;
+  }
+  // Il testo nuovo prende le proprietà del primo carattere: se era un grassetto locale, lo stile va rimesso.
+  if (update.styleId && (node.getRangeTextStyleId(0, end) !== update.styleId || !sameFont(node.getRangeFontName(0, end), update.baseFont))) {
+    await node.setRangeTextStyleIdAsync(0, end, update.styleId);
+  }
+  if (!sameFont(node.getRangeFontName(0, end), update.baseFont)) node.setRangeFontName(0, end, update.baseFont);
+  if (node.getRangeTextDecoration(0, end) !== 'NONE') node.setRangeTextDecoration(0, end, 'NONE');
   for (const { range, font } of update.segments) {
     if (range.start === range.end) continue;
-    if (font.family !== update.baseFont.family || font.style !== update.baseFont.style) node.setRangeFontName(range.start, range.end, font);
-    if (range.u) node.setRangeTextDecoration(range.start, range.end, 'UNDERLINE');
-    if (range.s) node.setRangeTextDecoration(range.start, range.end, 'STRIKETHROUGH');
+    if (!sameFont(font, update.baseFont)) node.setRangeFontName(range.start, range.end, font);
+    const decoration = range.s ? 'STRIKETHROUGH' : range.u ? 'UNDERLINE' : 'NONE';
+    if (decoration !== 'NONE') node.setRangeTextDecoration(range.start, range.end, decoration);
   }
 }
 
@@ -599,47 +628,52 @@ function applyTextSize(node: TextNode, size: number, original: { size: number; l
 // Riduce il font-size del livello tradotto in due tempi: entro -20% cerca la dimensione più grande che torna alle righe
 // del master; se non c'è, fino a -40% la più grande che resta nel box senza toccare altri livelli, anche con righe in più.
 // Se non basta il livello resta come nel master, e si cerca solo quanto sarebbe servito (fino a -60%) per l'avviso.
-function fitText(node: TextNode, master: TextMeasure, frame: FrameNode, reference: FrameNode, cache: Map<string, LineMetrics>): FitResult {
+async function fitText(node: TextNode, master: TextMeasure, frame: FrameNode, reference: FrameNode, cache: Map<string, LineMetrics>): Promise<FitResult> {
   if (node.fontSize === figma.mixed) return { status: 'skipped', reason: 'dimensioni diverse nello stesso livello' };
   if (node.lineHeight === figma.mixed || node.letterSpacing === figma.mixed) return { status: 'skipped', reason: 'interlinea o spaziatura diverse nello stesso livello' };
   const before = measureText(node, frame, reference, cache);
   if (!before) return { status: 'skipped', reason: 'testo vuoto' };
   if (!needsTextFit(before, master)) return { status: 'ok' };
   const original = { size: node.fontSize, lineHeight: node.lineHeight, letterSpacing: node.letterSpacing };
+  // Le prove a dimensioni ridotte staccano lo stile di testo: se il livello resta alla dimensione del master, lo stile torna.
+  const styled = node.getStyledTextSegments(['textStyleId']).filter(segment => segment.textStyleId);
+  let touched = false;
   const measures = new Map<number, TextMeasure | null>([[original.size, before]]);
   const measureAt = (size: number): TextMeasure | null => {
     if (!measures.has(size)) {
+      touched = true;
       applyTextSize(node, size, original);
       measures.set(size, measureText(node, frame, reference, cache));
     }
     return measures.get(size)!;
   };
-  const settle = (size: number): void => {
-    if (size === original.size) {
-      node.fontSize = original.size;
-      node.lineHeight = original.lineHeight;
-      node.letterSpacing = original.letterSpacing;
-    } else applyTextSize(node, size, original);
+  const settle = async (size: number): Promise<void> => {
+    if (size !== original.size) { applyTextSize(node, size, original); return; }
+    if (!touched) return;
+    node.fontSize = original.size;
+    node.lineHeight = original.lineHeight;
+    node.letterSpacing = original.letterSpacing;
+    for (const segment of styled) await node.setRangeTextStyleIdAsync(segment.start, segment.end, segment.textStyleId);
   };
   const { minSize, boxReduction } = TEXT_FIT_LIMITS;
   for (const size of textFitSizes(original.size)) {
     const after = measureAt(size);
-    if (after && !needsTextFit(after, master)) { settle(size); return { status: 'fitted', from: original.size, to: size, before, after, master }; }
+    if (after && !needsTextFit(after, master)) { await settle(size); return { status: 'fitted', from: original.size, to: size, before, after, master }; }
   }
   const inBox = (size: number): boolean => {
     const after = measureAt(size);
     return Boolean(after && !outsideTextBox(after, master));
   };
-  if (inBox(original.size)) { settle(original.size); return { status: 'more-lines', size: original.size, before, master }; }
+  if (inBox(original.size)) { await settle(original.size); return { status: 'more-lines', size: original.size, before, master }; }
   const boxSizes = textFitSizes(original.size, { maxReduction: boxReduction, minSize });
   for (const size of boxSizes) {
-    if (inBox(size)) { settle(size); return { status: 'fitted', from: original.size, to: size, before, after: measureAt(size)!, master }; }
+    if (inBox(size)) { await settle(size); return { status: 'fitted', from: original.size, to: size, before, after: measureAt(size)!, master }; }
   }
   let needed: number | null = null;
   for (const size of textFitSizes(original.size, { maxReduction: 0.6, minSize: 1 }).filter(size => !boxSizes.includes(size))) {
     if (inBox(size)) { needed = size; break; }
   }
-  settle(original.size);
+  await settle(original.size);
   return { status: 'limit', size: original.size, needed, before, master };
 }
 
@@ -875,20 +909,20 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
   const lineCache = new Map<string, LineMetrics>();
   const masterMeasures = new Map<string, TextMeasure | null>();
   const fitStats = { checked: 0, fitted: 0, limit: 0, ms: 0 };
-  const fitLayers = (frame: FrameNode, master: FrameNode, clone: FrameNode, language: string, originals: TextNode[], copiedTexts: TextNode[]): void => {
+  const fitLayers = async (frame: FrameNode, master: FrameNode, clone: FrameNode, language: string, originals: TextNode[], copiedTexts: TextNode[]): Promise<void> => {
     if (!request.fitText) return;
     const started = Date.now();
     const masterTexts = textNodes(master);
     const label = labels.get(frame.id)!;
-    originals.forEach((original, index) => {
-      if (!updateFor(frame, language, original)) return;
+    for (const [index, original] of originals.entries()) {
+      if (!updateFor(frame, language, original)) continue;
       const key = keysByNodeId.get(frame.id)!.get(original.id)!;
       let result: FitResult;
       try {
         const id = `${master.id}\u0000${index}`;
         if (!masterMeasures.has(id)) masterMeasures.set(id, measureText(masterTexts[index], master, master, lineCache));
         const reference = masterMeasures.get(id);
-        result = reference ? fitText(copiedTexts[index], reference, clone, master, lineCache) : { status: 'skipped', reason: 'testo del master vuoto' };
+        result = reference ? await fitText(copiedTexts[index], reference, clone, master, lineCache) : { status: 'skipped', reason: 'testo del master vuoto' };
       } catch (error) {
         result = { status: 'skipped', reason: (error as Error).message };
       }
@@ -897,7 +931,7 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
       if (result.status === 'limit') fitStats.limit++;
       const message = fitWarning(result);
       if (message) warnings.push(`${label} / ${key} / ${language}: ${message}`);
-    });
+    }
     fitStats.ms += Date.now() - started;
   };
   const fitSummary = (): void => {
@@ -1004,10 +1038,10 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
           const copiedTexts = textNodes(master);
           const originals = textNodes(frame);
           tagTextSources(originals, copiedTexts, frame.name);
-          originals.forEach((original, index) => {
+          for (const [index, original] of originals.entries()) {
             const update = updateFor(frame, primary, original);
-            if (update) applyUpdate(copiedTexts[index], update);
-          });
+            if (update) await applyUpdate(copiedTexts[index], update);
+          }
           tagFrame(master, 'master', oldMasterNode ? groupId(oldMasterNode) || master.id : master.id,
             primary, primary, frame.getPluginData(DATA.source) || frame.id, nameBase(context.name));
         } else {
@@ -1028,11 +1062,11 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
           const copiedTexts = textNodes(clone);
           const originals = textNodes(frame);
           tagTextSources(originals, copiedTexts, frame.name);
-          originals.forEach((original, index) => {
+          for (const [index, original] of originals.entries()) {
             const update = updateFor(frame, language, original);
-            if (update) applyUpdate(copiedTexts[index], update);
-          });
-          fitLayers(frame, master, clone, language, originals, copiedTexts);
+            if (update) await applyUpdate(copiedTexts[index], update);
+          }
+          await fitLayers(frame, master, clone, language, originals, copiedTexts);
         }
         if (rowY === nextRowY) nextRowY += Math.max(frame.height, master.height) + gap;
       }
@@ -1091,10 +1125,10 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         const copiedTexts = textNodes(master);
         const originals = textNodes(frame);
         tagTextSources(originals, copiedTexts, frame.name);
-        originals.forEach((original, index) => {
+        for (const [index, original] of originals.entries()) {
           const update = updateFor(frame, primary, original);
-          if (update) applyUpdate(copiedTexts[index], update);
-        });
+          if (update) await applyUpdate(copiedTexts[index], update);
+        }
         tagFrame(master, 'master', oldMasterNode ? groupId(oldMasterNode) || master.id : master.id,
           primary, primary, frame.getPluginData(DATA.source) || frame.id, nameBase(context.name));
       } else {
@@ -1115,11 +1149,11 @@ async function generate(request: GenerateRequest): Promise<{ names: string[]; wa
         const copiedTexts = textNodes(clone);
         const originals = textNodes(frame);
         tagTextSources(originals, copiedTexts, frame.name);
-        originals.forEach((original, index) => {
+        for (const [index, original] of originals.entries()) {
           const update = updateFor(frame, language, original);
-          if (update) applyUpdate(copiedTexts[index], update);
-        });
-        fitLayers(frame, master, clone, language, originals, copiedTexts);
+          if (update) await applyUpdate(copiedTexts[index], update);
+        }
+        await fitLayers(frame, master, clone, language, originals, copiedTexts);
       }
       if (!existingMaster && !oldMasterNode) nextY += master.height + gap;
     }
